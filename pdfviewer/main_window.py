@@ -519,6 +519,21 @@ class MainWindow(QMainWindow):
 
         m.addSeparator()
 
+        # 清晰度快捷开关：设置里已有完整选项，这里给一个随手可切的入口
+        clarity = m.addMenu(_glyph("zoom_in", 15), "PDF 显示清晰度")
+        cur_scale = self._clean_render_scale(
+            getattr(self, "_set", {}).get("render_scale", 1.0))
+        from settings_dialog import CLARITY_SCALES, DEFAULT_CLARITY_INDEX
+        labels = ["流畅", "标准", "清晰", "超清"]
+        group = []
+        for i, (lab, val) in enumerate(zip(labels, CLARITY_SCALES)):
+            a = clarity.addAction(lab)
+            a.setCheckable(True)
+            a.setChecked(abs(val - cur_scale) < 1e-6)
+            a.triggered.connect(
+                lambda _checked=False, v=val: self.set_render_scale(v))
+            group.append(a)
+
         a = m.addAction(_glyph("settings", 15), "设置…")
         a.triggered.connect(self.open_settings)
 
@@ -569,6 +584,7 @@ class MainWindow(QMainWindow):
             "note_font_size": int(s.value("note_font_size", 12)),
             "ocr_output": int(s.value("ocr_output", 0)),
             "ocr_dpi": int(s.value("ocr_dpi", 300)),
+            "render_scale": float(s.value("render_scale", 1.0)),
         }
 
     def apply_settings(self):
@@ -638,6 +654,36 @@ class MainWindow(QMainWindow):
         for e in self.documents:
             e.view.note_font_size = fs
         self._refresh_note_state()
+
+        # 渲染清晰度倍率：设置里改了就立刻生效（会清空缓存并重渲染）
+        scale = self._clean_render_scale(cfg.get("render_scale", 1.0))
+        for e in self.documents:
+            e.view.set_render_scale(scale)
+
+    @staticmethod
+    def _clean_render_scale(v):
+        """把清晰度倍率夹到合法范围（0.5~3.0），非法值回落 1.0。"""
+        try:
+            v = float(v)
+        except (TypeError, ValueError):
+            return 1.0
+        if v != v or v in (float("inf"), float("-inf")):
+            return 1.0
+        return max(0.5, min(3.0, v))
+
+    def set_render_scale(self, scale):
+        """切换渲染清晰度：持久化 + 让所有已打开文档立即重渲染。
+
+        PageView.set_render_scale 会清空缓存并作废在途结果，
+        因此这里不需要再手动 invalidate。
+        """
+        v = self._clean_render_scale(scale)
+        self._set["render_scale"] = v
+        QSettings("CuckooPDF", "Reader").setValue("render_scale", v)
+        for e in self.documents:
+            e.view.set_render_scale(v)
+        self.statusBar().showMessage(
+            "PDF 显示清晰度已切换为 %.2g 倍。" % v, 3000)
 
     def _goto_convert(self):
         self._show_home()
@@ -796,6 +842,9 @@ class MainWindow(QMainWindow):
         e.view.pen_width = cfg.get("pen_width", 2.0)
         e.view.pen_opacity = cfg.get("pen_opacity", 100) / 100.0
         e.view.note_font_size = self._note_font_size
+        # 新开文档直接按用户设置的清晰度渲染，避免先用低清图再重渲染
+        e.view.render_scale = self._clean_render_scale(
+            cfg.get("render_scale", 1.0))
 
         e.view.annotations_changed.connect(self._refresh_action_state)
         e.view.text_unavailable.connect(self._on_text_unavailable)
@@ -1471,7 +1520,7 @@ class MainWindow(QMainWindow):
         # 用主文档重渲染有改动的页：缓存里仍是保存前的图像，
         # 不重渲染的话画面会"退回"到没有注释的状态
         for pno in (dirty or ()):
-            img = e.doc.render_sync(pno, e.view.zoom)
+            img = e.doc.render_sync(pno, e.view.effective_scale())
             if img is not None and not img.isNull():
                 e.view.images[pno] = img
                 e.view.images.move_to_end(pno)

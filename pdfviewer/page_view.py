@@ -33,6 +33,9 @@ class PageView(QAbstractScrollArea):
     """
 
     MAX_CACHE = 40
+    # 清晰度倍率上限。超过 3 倍时单页像素数已近 9 倍，
+    # 内存与渲染耗时代价远超肉眼收益，夹住避免用户误设导致卡死。
+    MAX_RENDER_SCALE = 3.0
     annotations_changed = Signal()
     text_unavailable = Signal(int)
     note_create_requested = Signal(int, object)
@@ -68,6 +71,11 @@ class PageView(QAbstractScrollArea):
 
         self.doc = doc
         self.zoom = 1.0
+        # 清晰度倍率：实际渲染矩阵 = zoom × devicePixelRatio × render_scale。
+        # - devicePixelRatio：高分屏上 1 个逻辑像素对应多个物理像素，不乘就会
+        #   被 drawImage 放大而发虚（这是"打开 PDF 分辨率低"的主要原因）。
+        # - render_scale：用户可调的额外倍率，1.0 即"按屏幕原生像素渲染"。
+        self.render_scale = 1.0
         self.gap = 12
         self.margin = 12
         self._content_width = 0.0
@@ -333,8 +341,56 @@ class PageView(QAbstractScrollArea):
         return idx, max(0.0, min(1.0, t))
 
     # ---------- 渲染 ----------
+    def effective_scale(self):
+        """传给 MuPDF 的实际渲染倍率（zoom × 屏幕像素比 × 用户清晰度倍率）。
+
+        paintEvent 仍把图像画进 `pr` 这个逻辑像素矩形，QImage 会自动缩放，
+        因此这个倍率只影响"每页渲染多少像素"，不影响任何布局与命中计算。
+        """
+        try:
+            dpr = float(self.viewport().devicePixelRatioF())
+        except Exception:
+            dpr = 1.0
+        if dpr <= 0:
+            dpr = 1.0
+        try:
+            rs = float(self.render_scale)
+        except (TypeError, ValueError):
+            rs = 1.0
+        if rs <= 0:
+            rs = 1.0
+        rs = max(0.5, min(rs, self.MAX_RENDER_SCALE))
+        return max(0.05, self.zoom * dpr * rs)
+
+    def set_render_scale(self, scale):
+        """设置清晰度倍率并立即让所有缓存失效。
+
+        必须清空 images/_pixmaps/_pending/_inflight 并 bump _page_ver：
+        否则已缓存的旧分辨率图像会继续被画出来（在途的异步结果也会
+        回来覆盖），开关看起来"没反应"。
+        """
+        try:
+            v = float(scale)
+        except (TypeError, ValueError):
+            v = 1.0
+        v = max(0.5, min(v, self.MAX_RENDER_SCALE))
+        if abs(v - float(getattr(self, "render_scale", 1.0))) < 1e-6:
+            return v
+        self.render_scale = v
+        self.images.clear()
+        self._pixmaps.clear()
+        self._pending.clear()
+        self._inflight.clear()
+        for p in list(self._page_ver.keys()):
+            self._page_ver[p] = self._page_ver[p] + 1
+        self._fade.clear()
+        # 重新渲染当前可见页；缓存已空，paintEvent 会自动补请求
+        self.viewport().update()
+        return v
+
     def _request_render(self, index):
-        key = (index, round(self.zoom, 4))
+        scale = self.effective_scale()
+        key = (index, round(scale, 4))
         if key in self._pending:
             return
         # 已有当前缩放下的缓存，无需重复渲染。
@@ -345,7 +401,7 @@ class PageView(QAbstractScrollArea):
         # 该页有未保存的注释：工作线程读的是文件，看不到它们，
         # 必须用主文档渲染，否则文字会在重渲染后消失。
         if index in getattr(self.doc, "pending_pages", ()):
-            img = self.doc.render_sync(index, self.zoom)
+            img = self.doc.render_sync(index, scale)
             if img is not None and not img.isNull():
                 self.images[index] = img
                 self.images.move_to_end(index)
@@ -359,12 +415,17 @@ class PageView(QAbstractScrollArea):
         self._pending.add(key)
         # 记录派发时的页版本号，异步结果回来时据此判断是否已过期
         self._inflight[index] = self._page_ver.get(index, 0)
-        self.doc.render(index, self.zoom)
+        self.doc.render(index, scale)
 
     def _on_page_ready(self, index, zoom, img):
+        """工作线程渲染完成。
+
+        注意参数名仍叫 zoom，但它是**渲染倍率**（zoom × dpr × render_scale），
+        与 self.zoom 不是同一个量，比较时必须用 effective_scale()。
+        """
         key = (index, round(zoom, 4))
         self._pending.discard(key)
-        if abs(zoom - self.zoom) > 1e-4:
+        if abs(zoom - self.effective_scale()) > 1e-4:
             return
         # 关键校验：主文档同步渲染（_rerender_now）已经把该页版本号 +1，
         # 这里持有的是派发时的旧版本号——不一致说明结果已过期，丢弃。
@@ -409,8 +470,23 @@ class PageView(QAbstractScrollArea):
         if not self._fade:
             self._fade_timer.stop()
 
+    def _cache_limit(self):
+        """按像素总量折算的缓存页数上限。
+
+        清晰度倍率翻倍时每页像素数 ×4，固定 40 页的内存会从约 60MB 涨到
+        240MB。这里按 (dpr × render_scale)² 反向收缩页数，让总像素预算
+        基本不变；下限 12 页保证连续滚动不会频繁重渲染。
+        """
+        try:
+            k = self.effective_scale() / max(self.zoom, 0.05)
+        except Exception:
+            k = 1.0
+        k = max(1.0, k)
+        return max(12, int(self.MAX_CACHE / (k * k)))
+
     def _evict(self):
-        if len(self.images) <= self.MAX_CACHE:
+        limit = self._cache_limit()
+        if len(self.images) <= limit:
             return
         # 可见页及其邻近页绝不淘汰，避免滚动时反复重渲染造成闪烁
         keep = set()
@@ -418,7 +494,7 @@ class PageView(QAbstractScrollArea):
             for d in range(-8, 9):
                 keep.add(v + d)
         for k in list(self.images.keys()):
-            if len(self.images) <= self.MAX_CACHE:
+            if len(self.images) <= limit:
                 break
             if k not in keep:
                 del self.images[k]
@@ -699,7 +775,7 @@ class PageView(QAbstractScrollArea):
         """
         self.images.pop(page, None)
         self._pixmaps.pop(page, None)
-        img = self.doc.render_sync(page, self.zoom)
+        img = self.doc.render_sync(page, self.effective_scale())
         if img is not None and not img.isNull():
             self.images[page] = img
             self.images.move_to_end(page)

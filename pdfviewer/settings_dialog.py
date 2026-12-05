@@ -19,6 +19,11 @@ BG_PRESETS = [
     ("纯黑", "#000000"),
 ]
 
+# 清晰度下拉项 → render_scale 实际取值。
+# 索引 1（标准）是默认值：只乘 devicePixelRatio，不额外放大。
+CLARITY_SCALES = [0.75, 1.0, 1.5, 2.0]
+DEFAULT_CLARITY_INDEX = 1
+
 
 class SettingsDialog(QDialog):
     def __init__(self, parent=None):
@@ -96,6 +101,23 @@ class SettingsDialog(QDialog):
         self.cmb_fit = QComboBox()
         self.cmb_fit.addItems(["适应宽度", "适应页面", "保持上次缩放"])
         rf.addRow("打开时缩放", self.cmb_fit)
+
+        self.cmb_clarity = QComboBox()
+        self.cmb_clarity.addItems([
+            "流畅（最快，省内存）",
+            "标准（按屏幕原生像素）",
+            "清晰（1.5 倍）",
+            "超清（2 倍）",
+        ])
+        rf.addRow("PDF 显示清晰度", self.cmb_clarity)
+
+        clarity_note = QLabel(
+            "「标准」已按屏幕实际像素渲染，高分屏不会发虚。\n"
+            "选「清晰 / 超清」可让放大后的小字更锐利，\n"
+            "代价是每页内存与渲染耗时增加。")
+        clarity_note.setWordWrap(True)
+        clarity_note.setStyleSheet("color:#6b7280;")
+        rf.addRow("", clarity_note)
 
         self.chk_scroll_anim = QCheckBox("滚动时平滑过渡")
         rf.addRow("", self.chk_scroll_anim)
@@ -182,6 +204,18 @@ class SettingsDialog(QDialog):
         self.spin_thumb.setValue(int(s.value("thumb_width", 108)))
 
         self.cmb_fit.setCurrentText(s.value("open_fit", "适应宽度"))
+        try:
+            scale = float(s.value("render_scale", 1.0))
+        except (TypeError, ValueError):
+            scale = 1.0
+        # 取最接近的档位；没改过该项时落回「标准」
+        best = DEFAULT_CLARITY_INDEX
+        best_d = None
+        for i, v in enumerate(CLARITY_SCALES):
+            d = abs(v - scale)
+            if best_d is None or d < best_d:
+                best, best_d = i, d
+        self.cmb_clarity.setCurrentIndex(best)
         self.chk_scroll_anim.setChecked(
             s.value("smooth_scroll", False, type=bool))
         self.spin_pen.setValue(float(s.value("pen_width", 2.0)))
@@ -222,6 +256,9 @@ class SettingsDialog(QDialog):
             "sidebar_visible": self.chk_sidebar_default.isChecked(),
             "thumb_width": self.spin_thumb.value(),
             "open_fit": self.cmb_fit.currentText(),
+            "render_scale": CLARITY_SCALES[
+                max(0, min(self.cmb_clarity.currentIndex(),
+                           len(CLARITY_SCALES) - 1))],
             "smooth_scroll": self.chk_scroll_anim.isChecked(),
             "pen_width": self.spin_pen.value(),
             "pen_opacity": self.spin_opacity.value(),
