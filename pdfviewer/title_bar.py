@@ -217,7 +217,44 @@ def _glyph(kind, size=12, color="#3c3f44"):
 
 
 class _TabBar(QTabBar):
-    """标签栏：文字左对齐，长文件名不会遮住左侧信息。"""
+    """标签栏：文字左对齐，长文件名不会遮住左侧信息。
+
+    额外提供两个首页状态下的能力（QTabBar 自身没有）：
+
+    1. ``tab_clicked``：点击标签时**总是**发出。
+       QTabBar 只在 currentIndex 真正变化时才发 currentChanged。回到首页时
+       我们无法把 currentIndex 置为 -1（QTabBar 的最小索引是 0，传入 -1 会被
+       直接忽略），于是"刚才打开的那个标签"仍是 currentIndex，用户再点它
+       不会产生任何信号——这正是"点 + 回首页后 PDF 点不开"的根因。
+       靠这个信号把丢失的那一次切换补回来。
+
+    2. ``set_home_mode()``：首页状态下让所有标签都不显示为选中。
+       否则首页明明没有文档在显示，标签栏却高亮着某个标签，
+       用户会以为还停在那个文档里。
+    """
+
+    tab_clicked = Signal(int)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._home_mode = False
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            idx = self.tabAt(event.position().toPoint())
+            if idx >= 0:
+                # 必须在 super() 之前发出：super() 内部才会真正切换
+                # currentIndex，晚了就分不清"点击"与"索引变化"了。
+                self.tab_clicked.emit(idx)
+        super().mousePressEvent(event)
+
+    def set_home_mode(self, on):
+        """首页状态：所有标签都不显示为选中。"""
+        on = bool(on)
+        if self._home_mode == on:
+            return
+        self._home_mode = on
+        self.update()
 
     def paintEvent(self, event):
         painter = QStylePainter(self)
@@ -226,6 +263,8 @@ class _TabBar(QTabBar):
             self.initStyleOption(opt, i)
             # 文字左对齐
             opt.textAlignment = Qt.AlignLeft | Qt.AlignVCenter
+            if self._home_mode:
+                opt.state &= ~QStyle.State_Selected
             painter.drawControl(QStyle.CE_TabBarTabShape, opt)
             painter.drawControl(QStyle.CE_TabBarTabLabel, opt)
 
@@ -234,6 +273,7 @@ class TitleBar(QWidget):
     """WPS 风格标题栏：应用图标 + 菜单 + 标签页 + 窗口按钮。"""
 
     tab_changed = Signal(int)
+    tab_clicked = Signal(int)
     tab_close_requested = Signal(int)
     tab_moved = Signal(int, int)
     new_tab_requested = Signal()
@@ -272,6 +312,7 @@ class TitleBar(QWidget):
         self.tabs.setUsesScrollButtons(True)
         self.tabs.setElideMode(Qt.ElideRight)
         self.tabs.currentChanged.connect(self.tab_changed)
+        self.tabs.tab_clicked.connect(self.tab_clicked)
         self.tabs.tabMoved.connect(self.tab_moved)
         self.tabs.tabBarDoubleClicked.connect(self._on_double_click)
         # 无标签时宽度收缩为 0，使 + 紧贴左侧，而不是被 stretch 推到中间
@@ -303,6 +344,10 @@ class TitleBar(QWidget):
         self._update_tabs_visibility()
 
     # ---------- 标签管理 ----------
+    def set_home_mode(self, on):
+        """首页状态：标签栏不显示选中态（配合 tab_clicked 一起使用）。"""
+        self.tabs.set_home_mode(on)
+
     def add_tab(self, title):
         idx = self.tabs.addTab(title)
         self._install_close_button(idx)

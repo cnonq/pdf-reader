@@ -296,6 +296,7 @@ class MainWindow(QMainWindow):
         self.title_bar.set_app_icon(QIcon(
             os.path.join(os.path.dirname(os.path.abspath(__file__)), "app.ico")))
         self.title_bar.tab_changed.connect(self._on_tab_changed)
+        self.title_bar.tab_clicked.connect(self._on_tab_clicked)
         self.title_bar.tab_close_requested.connect(self._close_tab)
         self.title_bar.tab_moved.connect(self._on_tab_moved)
         self.title_bar.new_tab_requested.connect(self._show_home)
@@ -646,14 +647,37 @@ class MainWindow(QMainWindow):
         self.current = -1
         self.stack.setCurrentWidget(self.home)
         self.sidebar.setVisible(False)
+        # 注意：QTabBar.setCurrentIndex(-1) 是无效调用（最小索引为 0），
+        # 标签栏的 currentIndex 会原封不动地停留在原来那个标签上。
+        # 因此不能指望它清空选中态，必须显式让标签栏进入"首页模式"，
+        # 否则首页明明没有文档在显示，标签栏却高亮着某个标签。
         self.title_bar.tabs.blockSignals(True)
-        self.title_bar.tabs.setCurrentIndex(-1)
+        self.title_bar.set_home_mode(True)
         self.title_bar.tabs.blockSignals(False)
         self._refresh_action_state()
 
     def _on_tab_changed(self, index):
         if index < 0:
             self._show_home()
+            return
+        self._switch_to(index)
+
+    def _on_tab_clicked(self, index):
+        """标签被点击。
+
+        QTabBar 只在 currentIndex 真正变化时才发 currentChanged。
+        从首页点回"刚才打开的那个标签"时索引没有变化，currentChanged
+        不会发出，文档就永远切不回来（这正是"点 + 之后 PDF 点不开"）。
+        这里补上这次丢失的切换。
+
+        注意：tab_clicked 在 QTabBar 自身处理鼠标事件之前发出，
+        此刻 currentIndex 可能还是旧值，因此不能拿它做判断依据，
+        一律按"用户想看这个标签"处理。
+        """
+        if index < 0 or index >= len(self.documents):
+            return
+        if self.stack.currentWidget() is self.documents[index].scroll:
+            # 已经在这个文档上，无需重复切换（避免多余的缩略图重建）
             return
         self._switch_to(index)
 
@@ -680,6 +704,7 @@ class MainWindow(QMainWindow):
         self.sidebar.setVisible(True)
 
         self.title_bar.tabs.blockSignals(True)
+        self.title_bar.set_home_mode(False)
         self.title_bar.tabs.setCurrentIndex(index)
         self.title_bar.tabs.blockSignals(False)
 
