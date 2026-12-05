@@ -2,7 +2,7 @@
 ; 用 Inno Setup Compiler 编译（ISCC.exe installer.iss）
 
 #define MyAppName "PDF 阅读器"
-#define MyAppVersion "1.1.9"
+#define MyAppVersion "1.2.0"
 #define MyAppPublisher "zmt"
 #define MyAppCopyright "Copyright (C) 2026 zmt"
 #define MyAppExeName "PDF阅读器.exe"
