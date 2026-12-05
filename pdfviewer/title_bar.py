@@ -9,7 +9,25 @@ from PySide6.QtWidgets import (QWidget, QHBoxLayout, QLabel, QTabBar,
 
 
 def _glyph(kind, size=12, color="#3c3f44"):
-    """矢量绘制图标，避免字体符号在不同环境显示异常。"""
+    """矢量绘制图标，避免字体符号在不同环境显示异常。
+
+    结果按 (kind, size, color) 记忆化：启动时工具栏与标题栏会绘制 20 多个
+    同样的图标，每次都重画一遍 QPixmap 白白花掉 1~1.6ms。
+    """
+    key = (kind, size, color)
+    cached = _GLYPH_CACHE.get(key)
+    if cached is not None:
+        return cached
+    pm = _draw_glyph(kind, size, color)
+    icon = QIcon(pm)
+    _GLYPH_CACHE[key] = icon
+    return icon
+
+
+_GLYPH_CACHE = {}
+
+
+def _draw_glyph(kind, size=12, color="#3c3f44"):
     pm = QPixmap(size * 2, size * 2)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
@@ -213,7 +231,7 @@ def _glyph(kind, size=12, color="#3c3f44"):
         p.drawLine(QPointF(s * 0.44, s * 0.4), QPointF(s * 0.44, s * 0.72))
         p.drawLine(QPointF(s * 0.56, s * 0.4), QPointF(s * 0.56, s * 0.72))
     p.end()
-    return QIcon(pm)
+    return pm
 
 
 class _TabBar(QTabBar):

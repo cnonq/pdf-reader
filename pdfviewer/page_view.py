@@ -33,9 +33,9 @@ class PageView(QAbstractScrollArea):
     """
 
     MAX_CACHE = 40
-    # 清晰度倍率上限。超过 3 倍时单页像素数已近 9 倍，
-    # 内存与渲染耗时代价远超肉眼收益，夹住避免用户误设导致卡死。
-    MAX_RENDER_SCALE = 3.0
+    # 清晰度倍率上限。2 倍时单页已约 20MB（dpr=2 屏上 81MB），
+    # 再往上内存与渲染耗时代价远超肉眼收益，夹住避免用户误设导致卡死。
+    MAX_RENDER_SCALE = 2.0
     annotations_changed = Signal()
     text_unavailable = Signal(int)
     note_create_requested = Signal(int, object)
@@ -377,6 +377,11 @@ class PageView(QAbstractScrollArea):
         if abs(v - float(getattr(self, "render_scale", 1.0))) < 1e-6:
             return v
         self.render_scale = v
+        self._drop_render_cache()
+        return v
+
+    def _drop_render_cache(self):
+        """作废所有已渲染页面，强制按当前倍率重新渲染。"""
         self.images.clear()
         self._pixmaps.clear()
         self._pending.clear()
@@ -386,7 +391,17 @@ class PageView(QAbstractScrollArea):
         self._fade.clear()
         # 重新渲染当前可见页；缓存已空，paintEvent 会自动补请求
         self.viewport().update()
-        return v
+
+    def changeEvent(self, event):
+        """屏幕像素比变化（拖到另一块屏幕 / 改系统缩放）时重渲染。
+
+        effective_scale() 含 devicePixelRatio，dpr 变了但已缓存的页面
+        仍是旧像素数；_request_render 又会因 `index in self.images` 早退，
+        于是页面永远停留在旧分辨率。必须在这里主动作废缓存。
+        """
+        if event.type() == QEvent.DevicePixelRatioChange:
+            self._drop_render_cache()
+        super().changeEvent(event)
 
     def _request_render(self, index):
         scale = self.effective_scale()
@@ -473,16 +488,16 @@ class PageView(QAbstractScrollArea):
     def _cache_limit(self):
         """按像素总量折算的缓存页数上限。
 
-        清晰度倍率翻倍时每页像素数 ×4，固定 40 页的内存会从约 60MB 涨到
-        240MB。这里按 (dpr × render_scale)² 反向收缩页数，让总像素预算
-        基本不变；下限 12 页保证连续滚动不会频繁重渲染。
+        清晰度倍率翻倍时每页像素数 ×4，固定 40 页的内存会从约 200MB 涨到
+        800MB。这里按 (dpr × render_scale)² 反向收缩页数，让总像素预算
+        基本不变；下限 8 页保证连续滚动不会频繁重渲染。
         """
         try:
             k = self.effective_scale() / max(self.zoom, 0.05)
         except Exception:
             k = 1.0
         k = max(1.0, k)
-        return max(12, int(self.MAX_CACHE / (k * k)))
+        return max(8, int(self.MAX_CACHE / (k * k)))
 
     def _evict(self):
         limit = self._cache_limit()
@@ -576,6 +591,12 @@ class PageView(QAbstractScrollArea):
         if img is not None:
             pm = self._pixmaps.get(i)
             op = self._fade.get(i, 1.0)
+            # 图像像素与目标矩形不是 1:1 时（渲染倍率与屏幕像素比不匹配、
+            # 或缩放动画的中间态），必须开平滑插值，否则 QPainter 默认用
+            # 最近邻放大，文字边缘会出现明显锯齿阶梯。
+            # 1:1 时保持默认的最快直接绘制路径，不影响滚动帧率。
+            if img.width() != pr.width() or img.height() != pr.height():
+                painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
             if op < 1.0:
                 # 淡入过程才需要改不透明度，平时走最快的直接绘制
                 painter.save()
@@ -589,6 +610,7 @@ class PageView(QAbstractScrollArea):
                 painter.drawPixmap(pr, pm)
             else:
                 painter.drawImage(pr, img)
+            painter.setRenderHint(QPainter.SmoothPixmapTransform, False)
         else:
             painter.fillRect(pr, Qt.white)
             self._request_render(i)

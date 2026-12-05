@@ -662,14 +662,14 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _clean_render_scale(v):
-        """把清晰度倍率夹到合法范围（0.5~3.0），非法值回落 1.0。"""
+        """把清晰度倍率夹到合法范围（0.5~2.0），非法值回落 1.0。"""
         try:
             v = float(v)
         except (TypeError, ValueError):
             return 1.0
         if v != v or v in (float("inf"), float("-inf")):
             return 1.0
-        return max(0.5, min(3.0, v))
+        return max(0.5, min(2.0, v))
 
     def set_render_scale(self, scale):
         """切换渲染清晰度：持久化 + 让所有已打开文档立即重渲染。

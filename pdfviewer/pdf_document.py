@@ -95,7 +95,12 @@ class PdfDocument(QObject):
         # 有注释改动的页码，保存后用于立即用主文档重渲染
         self._dirty_pages = set()
         cpu = os.cpu_count() or 4
-        self._max_workers = max(2, min(16, cpu))
+        # 实测（100 页文档读取页面尺寸）：16 worker 反而是最慢的并行配置
+        # （1.05ms），串行主文档只要 0.84ms——因为每个 worker 都要各自
+        # fitz.open 一份独立 Document（16 份约 6ms），成本 90% 在"开文档"
+        # 而不是"读尺寸"。4 worker 是甜点（0.62ms @100页，0.69ms @300页）。
+        # 页面渲染单页只要 2–7ms，4 线程也绰绰有余。
+        self._max_workers = max(2, min(4, cpu))
         self._executor = ThreadPoolExecutor(
             max_workers=self._max_workers, thread_name_prefix="pdf-render")
         # 缩略图用独立线程池，避免与页面渲染争抢导致闪烁
