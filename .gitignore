@@ -1,0 +1,10 @@
+venv/
+_scratch/
+pdfviewer/build/
+pdfviewer/dist/
+pdfviewer/installer/
+__pycache__/
+*.pyc
+*.log
+*.err
+*.out
