@@ -735,6 +735,11 @@ class MainWindow(QMainWindow):
             return
         e = self.documents.pop(from_idx)
         self.documents.insert(to_idx, e)
+        # 首页状态下（current == -1）只同步 documents 顺序，绝不能动 stack：
+        # 此刻 tabs.currentIndex() 是过期值（_show_home 无法把索引清成 -1），
+        # 拿它去 setCurrentWidget 会让某个文档凭空"复活"显示出来。
+        if self.current < 0:
+            return
         # 当前文档索引随顺序变化更新
         self.current = self.title_bar.tabs.currentIndex()
         if 0 <= self.current < len(self.documents):

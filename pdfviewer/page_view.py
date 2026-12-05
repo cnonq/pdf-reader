@@ -1221,6 +1221,15 @@ class PageView(QAbstractScrollArea):
 
         QAbstractScrollArea 的视口持有焦点时按键先到视口，
         eventFilter 已把 QEvent.KeyPress 转发到这里；未处理时交还基类。
+
+        注意：同一次按键会走到这里**两次**——eventFilter 显式转发一次，
+        QAbstractScrollArea 自身还会把视口的按键再转发一次。
+        目前无害：Delete/Esc 第二次进来时状态已清空会自然早退，
+        方向键滚动实测也只有一次（48px = 1×singleStep）。
+        曾尝试按事件对象去重，但 PySide6 每次访问都会新建 QEvent 包装、
+        且 C++ 指针会在两次按键之间复用，无法可靠识别"同一次按键"，
+        因此不做去重（强行去重有漏掉真实按键的风险）。
+        将来若新增非幂等的按键处理，需先解决这一点。
         """
         if event.key() in (Qt.Key_Delete, Qt.Key_Backspace):
             if self._sel_note is not None:
