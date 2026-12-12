@@ -210,15 +210,18 @@ def _draw_glyph(kind, size=12, color="#3c3f44"):
         path.lineTo(s * 0.62, s * 0.2)
         p.drawPath(path)
     elif kind == "export":
-        p.drawRect(QRectF(s * 0.18, s * 0.28, s * 0.46, s * 0.46))
-        p.drawLine(QPointF(s * 0.32, s * 0.42), QPointF(s * 0.5, s * 0.42))
-        p.drawLine(QPointF(s * 0.32, s * 0.56), QPointF(s * 0.5, s * 0.56))
+        # 图形要撑满 0.14~0.86，与其他图标（folder/save 等）视觉大小一致。
+        # 早先只画在 0.18~0.84 且主体偏窄，16px 画布下实测只有 12px 高，
+        # 放在工具栏里明显比其他按钮小一圈。
+        p.drawRect(QRectF(s * 0.14, s * 0.24, s * 0.44, s * 0.52))
+        p.drawLine(QPointF(s * 0.27, s * 0.40), QPointF(s * 0.45, s * 0.40))
+        p.drawLine(QPointF(s * 0.27, s * 0.56), QPointF(s * 0.45, s * 0.56))
         path = QPainterPath()
-        path.moveTo(s * 0.46, s * 0.62)
-        path.lineTo(s * 0.62, s * 0.44)
-        path.lineTo(s * 0.78, s * 0.62)
+        path.moveTo(s * 0.48, s * 0.66)
+        path.lineTo(s * 0.68, s * 0.44)
+        path.lineTo(s * 0.88, s * 0.66)
         p.drawPath(path)
-        p.drawLine(QPointF(s * 0.62, s * 0.44), QPointF(s * 0.62, s * 0.84))
+        p.drawLine(QPointF(s * 0.68, s * 0.44), QPointF(s * 0.68, s * 0.88))
     elif kind == "trash":
         p.drawLine(QPointF(s * 0.2, s * 0.28), QPointF(s * 0.8, s * 0.28))
         p.drawLine(QPointF(s * 0.4, s * 0.18), QPointF(s * 0.6, s * 0.18))

@@ -452,8 +452,10 @@ class MainWindow(QMainWindow):
         # 工具栏宽度紧张时箭头与图标会叠在一起（实测两者在 x=19 处重叠）。
         # InstantPopup = 整颗按钮只负责弹菜单，不画箭头，也就没有重叠问题。
         self.export_btn = QToolButton()
-        self.export_btn.setIcon(_glyph("export", 15))
-        self.export_btn.setIconSize(QSize(15, 15))
+        # 图标尺寸必须与工具栏其他按钮一致（16×16）。
+        # 早先用 15×15，视觉上明显小一圈。
+        self.export_btn.setIcon(_glyph("export", 16))
+        self.export_btn.setIconSize(QSize(16, 16))
         self.export_btn.setToolTip("导出…（当前页 / 所选页为 PDF、导出为图片）")
         self.export_btn.setPopupMode(QToolButton.InstantPopup)
         # 去掉 menu-indicator（箭头）子控件，并让图标在按钮内居中
