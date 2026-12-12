@@ -446,23 +446,20 @@ class MainWindow(QMainWindow):
                              tip="打印 (Ctrl+P)", icon="print")
 
         # ---- 导出下拉按钮 ----
-        # 工具栏已有 20 个控件，再加三个独立按钮必然溢出。
-        # 这里只占一个位置：左键点主按钮 = 最常用的「导出当前页为 PDF」，
-        # 点右侧小箭头展开另外两项。
+        # 工具栏已有 20 个控件，再加三个独立按钮必然溢出，
+        # 所以这里只占一个位置：整颗按钮点击即展开下拉菜单。
+        # 刻意不用 MenuButtonPopup——它会在图标右边多画一个箭头，
+        # 工具栏宽度紧张时箭头与图标会叠在一起（实测两者在 x=19 处重叠）。
+        # InstantPopup = 整颗按钮只负责弹菜单，不画箭头，也就没有重叠问题。
         self.export_btn = QToolButton()
         self.export_btn.setIcon(_glyph("export", 15))
         self.export_btn.setIconSize(QSize(15, 15))
-        self.export_btn.setToolTip(
-            "导出当前页为 PDF（点右侧箭头可选择导出多页 / 导出为图片）")
-        self.export_btn.setPopupMode(QToolButton.MenuButtonPopup)
-        # MenuButtonPopup 把按钮切成「图标区」+「箭头区」两段，各自独立。
-        # 工具栏样式表给的 padding:6px 11px 会让可用宽度不足，
-        # 实测 30px 宽时图标占 x=10~19、箭头占 x=19~28，在 x=19 处叠在一起。
-        # 这里收紧左右内边距并给足最小宽度，让两段各归其位。
+        self.export_btn.setToolTip("导出…（当前页 / 所选页为 PDF、导出为图片）")
+        self.export_btn.setPopupMode(QToolButton.InstantPopup)
+        # 去掉 menu-indicator（箭头）子控件，并让图标在按钮内居中
         self.export_btn.setStyleSheet(
-            "QToolButton{padding:6px 2px 6px 6px;min-width:40px;}"
-            "QToolButton::menu-indicator{subcontrol-origin:padding;"
-            "subcontrol-position:right center;width:11px;}")
+            "QToolButton{padding:6px 8px;}"
+            "QToolButton::menu-indicator{width:0px;height:0px;}")
         emenu = QMenu(self.export_btn)
         emenu.addAction(_glyph("export", 15),
                         "导出当前页为 PDF…",
@@ -475,7 +472,6 @@ class MainWindow(QMainWindow):
                         "导出为图片…",
                         lambda: self.export_images())
         self.export_btn.setMenu(emenu)
-        self.export_btn.clicked.connect(self.export_pdf_current)
         tb.addWidget(self.export_btn)
         self.act_export = self.export_btn  # 统一参与启停管理
 
