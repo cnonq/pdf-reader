@@ -127,21 +127,20 @@ class HomePage(QWidget):
 
         nl.addSpacing(18)
 
-        self.btn_recent = QPushButton("最近")
+        self.btn_recent = QPushButton("最近打开")
         self.btn_recent.setObjectName("HomeNavItem")
         self.btn_recent.setCursor(Qt.PointingHandCursor)
         self.btn_recent.setCheckable(True)
         self.btn_recent.clicked.connect(lambda: self._select("recent"))
         nl.addWidget(self.btn_recent)
 
+        # 「本地」下面三项始终展开显示（不随选中状态折叠）
         self.btn_local = QPushButton("本地")
-        self.btn_local.setObjectName("HomeNavItem")
+        self.btn_local.setObjectName("HomeNavLabel")
         self.btn_local.setCursor(Qt.PointingHandCursor)
-        self.btn_local.setCheckable(True)
         self.btn_local.clicked.connect(lambda: self._select("local"))
         nl.addWidget(self.btn_local)
 
-        # 「本地」展开后的三个入口
         self.local_box = QWidget()
         lb = QVBoxLayout(self.local_box)
         lb.setContentsMargins(14, 2, 0, 2)
@@ -151,7 +150,6 @@ class HomePage(QWidget):
         self.btn_computer = self._sub_item("此电脑", self._open_computer)
         for b in (self.btn_desktop, self.btn_downloads, self.btn_computer):
             lb.addWidget(b)
-        self.local_box.setVisible(False)
         nl.addWidget(self.local_box)
 
         nl.addStretch(1)
@@ -283,9 +281,12 @@ class HomePage(QWidget):
 
     # ================= 导航 =================
     def _select(self, which):
+        """切换右侧内容区。
+
+        「本地」是分组标题而不是可选项：下面三项始终展开显示，
+        选中哪一个由子按钮自己的勾选态表示（见 _select_sub）。
+        """
         self.btn_recent.setChecked(which == "recent")
-        self.btn_local.setChecked(which == "local")
-        self.local_box.setVisible(which == "local")
         if which == "recent":
             self.stack.setCurrentIndex(0)
         elif which == "local":
@@ -350,22 +351,34 @@ class HomePage(QWidget):
 
     # ================= 本地 =================
     def _open_desktop(self):
+        self._show_local()
         self._enter_dir(self._known_dir("Desktop") or
                         os.path.join(os.path.expanduser("~"), "Desktop"),
                         self.btn_desktop)
 
     def _open_downloads(self):
+        self._show_local()
         self._enter_dir(self._known_dir("Downloads") or
                         os.path.join(os.path.expanduser("~"), "Downloads"),
                         self.btn_downloads)
 
     def _open_computer(self):
         # 「此电脑」列出各磁盘根目录
+        self._show_local()
         self._cur_dir = ""
         self._render_computer()
         self._select_sub(self.btn_computer)
         self.lbl_path.setText("此电脑")
         self.btn_up.setEnabled(False)
+
+    def _show_local(self):
+        """切到「本地」页。
+
+        点子项（桌面/下载/此电脑）时也要走这里，否则右侧还停在上一个
+        页面（最近 / 转 PDF），子项的勾选态却已经变了。
+        """
+        self.btn_recent.setChecked(False)
+        self.stack.setCurrentIndex(1)
 
     def _known_dir(self, name):
         """取「桌面」「下载」等已知目录的真实路径（用户可能改过位置）。"""

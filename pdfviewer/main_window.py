@@ -197,13 +197,23 @@ QMenu::icon { padding-left: 6px; }
 }
 #HomeNavItem:hover { background: #eef0f3; }
 #HomeNavItem:checked { background: #e4e9ff; color: #2b47b8; font-weight: 600; }
+/* 「本地」是分组标题，不是可选项：底色与导航栏背景完全一致，
+   不可选中、不带悬停底色，视觉上只是一个标签 */
+#HomeNavLabel {
+    background: #fafbfc; color: #3c3f44; border: none;
+    padding: 9px 14px; border-radius: 8px; text-align: left;
+    font-size: 14px;
+}
+#HomeNavLabel:hover { background: #fafbfc; }
+#HomeNavLabel:pressed { background: #fafbfc; }
+/* 「本地」下的三项：默认底色与导航栏背景一致，不带自己的底色块 */
 #HomeNavSub {
-    background: transparent; color: #5a5e66; border: none;
+    background: #fafbfc; color: #5a5e66; border: none;
     padding: 7px 12px; border-radius: 7px; text-align: left;
     font-size: 13px;
 }
 #HomeNavSub:hover { background: #eef0f3; }
-#HomeNavSub:checked { background: #eef2ff; color: #2b47b8; }
+#HomeNavSub:checked { background: #fafbfc; color: #2b47b8; font-weight: 600; }
 #RecentList {
     background: #ffffff; border: 1px solid #e3e5e9; border-radius: 9px;
     outline: none;
@@ -299,6 +309,13 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self.apply_settings()
         self._load_recent()
+        # apply_settings() 会按「打开文件时显示侧栏」把侧栏设为可见，
+        # 而启动时还没有任何文档（停在首页），侧栏必须隐藏。
+        # _build_ui() 里调过的 _show_home() 早于 apply_settings()，
+        # 所以这里要再刷新一次首页状态，否则首次启动首页左侧会露出
+        # 空白的「页面」面板（打开过文档再回首页则不会，因为
+        # _show_home() 在那之后才执行）。
+        self._show_home()
 
     # ================= 便捷属性 =================
     @property
