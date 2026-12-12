@@ -13,6 +13,13 @@ hidden += collect_submodules("onnxruntime")
 # 显式列入，避免未来 PyInstaller 版本收紧静态分析后打包漏掉它，
 # 表现为识别时转圈不显示（import 失败被 except 吞掉）。
 hidden += ["busy_spinner"]
+# word_to_pdf / convert_dialogs 在 home_page 里是函数内延迟导入
+# （只在点「转 PDF」时才加载），同样要显式列入，
+# 否则打包后首页点转 PDF 会静默失败。
+hidden += ["word_to_pdf", "convert_dialogs", "export_pdf_dialog"]
+# Word 转 PDF 走 COM 自动化，pywin32 的动态模块 PyInstaller 静态分析
+# 扫不到，必须显式列入。
+hidden += ["win32com", "win32com.client", "pythoncom", "pywintypes"]
 
 # RapidOCR 的 ONNX 模型必须随程序分发，否则运行时找不到
 datas_ocr = collect_data_files("rapidocr", includes=["**/*.onnx", "**/*.yaml", "**/*.txt", "**/*.json"])
