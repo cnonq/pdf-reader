@@ -1,4 +1,5 @@
 import os
+import time
 import ctypes
 from ctypes import wintypes
 
@@ -237,6 +238,13 @@ QMenu::icon { padding-left: 6px; }
 #LinkBtn:hover { background: #eef2ff; }
 #LinkBtn:pressed { background: #e0e7ff; }
 #LinkBtn:disabled { color: #c0c4ca; }
+/* 「最近打开 / 最近修改」切换：分段按钮样式，选中态用主题蓝 */
+#SortTab {
+    background: transparent; color: #6b6f76; border: none;
+    padding: 5px 12px; border-radius: 7px; font-size: 13px;
+}
+#SortTab:hover { background: #eef0f3; }
+#SortTab:checked { background: #e4e9ff; color: #2b47b8; font-weight: 600; }
 #ConvertCard {
     background: #ffffff; border: 1px solid #e3e5e9; border-radius: 12px;
 }
@@ -1747,7 +1755,24 @@ class MainWindow(QMainWindow):
         s = QSettings("CuckooPDF", "Reader")
         rec = s.value("recent", []) or []
         rec = [p for p in rec if isinstance(p, str) and os.path.exists(p)]
-        self.home.set_recent(rec)
+        self.home.set_recent(rec, self._read_opened_times())
+
+    def _read_opened_times(self):
+        """读出「最近打开时间」表：{路径: 时间戳}。
+
+        存成两份平行的字符串列表（QSettings 对 dict 的序列化在不同
+        Qt 版本上表现不一致，字符串列表最稳）。
+        """
+        s = QSettings("CuckooPDF", "Reader")
+        paths = s.value("recent_opened_paths", []) or []
+        times = s.value("recent_opened_times", []) or []
+        out = {}
+        for p, t in zip(paths, times):
+            try:
+                out[str(p)] = float(t)
+            except (TypeError, ValueError):
+                continue
+        return out
 
     def _add_recent(self, path):
         s = QSettings("CuckooPDF", "Reader")
@@ -1757,7 +1782,19 @@ class MainWindow(QMainWindow):
         rec.insert(0, ap)
         rec = rec[:10]
         s.setValue("recent", rec)
-        self.home.set_recent(rec)
+
+        # 记录打开时间。「最近打开」分组靠它，文件自身的修改时间不能代表
+        # 用户何时打开过它。
+        opened = self._read_opened_times()
+        opened[ap] = time.time()
+        # 只保留仍在 recent 里的条目，避免无限增长
+        keep = {os.path.normcase(p) for p in rec}
+        opened = {p: t for p, t in opened.items()
+                  if os.path.normcase(p) in keep}
+        s.setValue("recent_opened_paths", list(opened.keys()))
+        s.setValue("recent_opened_times", [opened[k] for k in opened])
+
+        self.home.set_recent(rec, opened)
 
     def _clear_recent(self):
         r = QMessageBox.question(
@@ -1767,7 +1804,9 @@ class MainWindow(QMainWindow):
             return
         s = QSettings("CuckooPDF", "Reader")
         s.setValue("recent", [])
-        self.home.set_recent([])
+        s.setValue("recent_opened_paths", [])
+        s.setValue("recent_opened_times", [])
+        self.home.set_recent([], {})
 
     # ================= 无边框窗口：边缘缩放 =================
     # 重要：nativeEvent 内绝不能调用 self.winId() / self.isMaximized() /

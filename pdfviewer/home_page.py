@@ -61,23 +61,27 @@ def _pdf_icon(size=20, color="#e5484d"):
 
 
 # ---------- 时间分组 ----------
-def _group_of(mtime, now=None):
-    """按修改时间归组。返回 (组名, 组内排序用的时间戳)。"""
+def _group_of(ts, now=None):
+    """把时间戳归入五个时间段之一。"""
     if now is None:
         now = time.time()
     today_start = now - (now % 86400)          # 今天 0 点
-    if mtime >= today_start:
+    if ts >= today_start:
         return "今天"
-    if mtime >= today_start - 86400:
+    if ts >= today_start - 86400:
         return "昨天"
-    if mtime >= now - 7 * 86400:
+    if ts >= now - 7 * 86400:
         return "7 天内"
-    if mtime >= now - 30 * 86400:
+    if ts >= now - 30 * 86400:
         return "一个月内"
     return "很久以前"
 
 
 GROUP_ORDER = ["今天", "昨天", "7 天内", "一个月内", "很久以前"]
+
+# 排序方式
+SORT_OPENED = "opened"       # 按最近打开时间
+SORT_MODIFIED = "modified"   # 按文件修改时间
 
 
 class HomePage(QWidget):
@@ -91,6 +95,8 @@ class HomePage(QWidget):
         super().__init__(parent)
         self.setObjectName("HomePage")
         self._recent = []
+        self._opened = {}            # 路径 -> 最近打开时间戳
+        self._sort_mode = SORT_OPENED
         self._cur_dir = None
         self._build_ui()
 
@@ -189,10 +195,30 @@ class HomePage(QWidget):
         lay.setSpacing(10)
 
         head = QHBoxLayout()
-        lbl = QLabel("最近打开")
+        lbl = QLabel("最近")
         lbl.setObjectName("HomeSection")
         head.addWidget(lbl)
         head.addStretch(1)
+
+        # 排序方式切换：最近打开 / 最近修改
+        self.btn_sort_opened = QPushButton("最近打开")
+        self.btn_sort_opened.setObjectName("SortTab")
+        self.btn_sort_opened.setCursor(Qt.PointingHandCursor)
+        self.btn_sort_opened.setCheckable(True)
+        self.btn_sort_opened.setChecked(True)
+        self.btn_sort_opened.clicked.connect(
+            lambda: self.set_sort_mode(SORT_OPENED))
+        head.addWidget(self.btn_sort_opened)
+
+        self.btn_sort_modified = QPushButton("最近修改")
+        self.btn_sort_modified.setObjectName("SortTab")
+        self.btn_sort_modified.setCursor(Qt.PointingHandCursor)
+        self.btn_sort_modified.setCheckable(True)
+        self.btn_sort_modified.clicked.connect(
+            lambda: self.set_sort_mode(SORT_MODIFIED))
+        head.addWidget(self.btn_sort_modified)
+
+        head.addSpacing(8)
         self.btn_clear_recent = QPushButton("清空历史")
         self.btn_clear_recent.setObjectName("LinkBtn")
         self.btn_clear_recent.setCursor(Qt.PointingHandCursor)
@@ -313,18 +339,45 @@ class HomePage(QWidget):
         self._select("convert")
 
     # ================= 最近 =================
-    def set_recent(self, paths):
+    def set_sort_mode(self, mode):
+        """切换排序方式：最近打开 / 最近修改。"""
+        mode = mode if mode in (SORT_OPENED, SORT_MODIFIED) else SORT_OPENED
+        if self._sort_mode == mode:
+            self.btn_sort_opened.setChecked(mode == SORT_OPENED)
+            self.btn_sort_modified.setChecked(mode == SORT_MODIFIED)
+            return
+        self._sort_mode = mode
+        self.btn_sort_opened.setChecked(mode == SORT_OPENED)
+        self.btn_sort_modified.setChecked(mode == SORT_MODIFIED)
+        self._render_recent()
+
+    def set_recent(self, paths, opened_times=None):
+        """设置最近文件列表。
+
+        paths: 文件路径列表（已按最近打开顺序排好）
+        opened_times: {路径: 打开时间戳}，缺失的按 0 处理（归入「很久以前」）
+        """
         self._recent = list(paths or [])
+        self._opened = dict(opened_times or {})
+        self._render_recent()
+
+    def _time_of(self, path):
+        """取某个文件用于分组与排序的时间戳。"""
+        if self._sort_mode == SORT_OPENED:
+            return float(self._opened.get(path, 0.0) or 0.0)
+        try:
+            return os.path.getmtime(path)
+        except Exception:
+            return 0.0
+
+    def _render_recent(self):
         self.recent.clear()
         now = time.time()
         groups = {}
         for p in self._recent:
-            try:
-                mt = os.path.getmtime(p)
-            except Exception:
-                mt = 0.0
-            g = _group_of(mt, now) if mt else "很久以前"
-            groups.setdefault(g, []).append((mt, p))
+            ts = self._time_of(p)
+            g = _group_of(ts, now) if ts else "很久以前"
+            groups.setdefault(g, []).append((ts, p))
 
         for g in GROUP_ORDER:
             items = groups.get(g)
@@ -340,7 +393,7 @@ class HomePage(QWidget):
             header.setFont(font)
             header.setForeground(QColor("#8a8e95"))
             self.recent.addItem(header)
-            for mt, p in items:
+            for ts, p in items:
                 it = QListWidgetItem(os.path.basename(p))
                 it.setData(Qt.UserRole, p)
                 it.setIcon(_pdf_icon(18))
