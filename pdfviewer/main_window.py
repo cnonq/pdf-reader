@@ -56,6 +56,10 @@ QMainWindow, QWidget { background: #f4f5f7; color: #2b2d31; }
 #TitleBar QToolButton:hover { background: #e8eaee; }
 QToolButton#MenuBtn { border-radius: 6px; }
 QToolButton#NewTabBtn { font-size: 18px; border-radius: 6px; }
+/* 必须单独写：QToolButton#NewTabBtn 是 ID 选择器，优先级高于
+   #TitleBar QToolButton，若不在这里补 :hover，加号的悬停底色会被
+   上面那条规则压掉，表现为"鼠标滑过去没有选中框"。 */
+QToolButton#NewTabBtn:hover { background: #e8eaee; }
 QToolButton#WinBtn { border-radius: 0; }
 QToolButton#WinBtn:hover { background: #e8eaee; }
 QToolButton#CloseBtn { border-radius: 0; }
@@ -447,10 +451,18 @@ class MainWindow(QMainWindow):
         # 点右侧小箭头展开另外两项。
         self.export_btn = QToolButton()
         self.export_btn.setIcon(_glyph("export", 15))
+        self.export_btn.setIconSize(QSize(15, 15))
         self.export_btn.setToolTip(
             "导出当前页为 PDF（点右侧箭头可选择导出多页 / 导出为图片）")
-        self.export_btn.setAutoRaise(True)
         self.export_btn.setPopupMode(QToolButton.MenuButtonPopup)
+        # MenuButtonPopup 把按钮切成「图标区」+「箭头区」两段，各自独立。
+        # 工具栏样式表给的 padding:6px 11px 会让可用宽度不足，
+        # 实测 30px 宽时图标占 x=10~19、箭头占 x=19~28，在 x=19 处叠在一起。
+        # 这里收紧左右内边距并给足最小宽度，让两段各归其位。
+        self.export_btn.setStyleSheet(
+            "QToolButton{padding:6px 2px 6px 6px;min-width:40px;}"
+            "QToolButton::menu-indicator{subcontrol-origin:padding;"
+            "subcontrol-position:right center;width:11px;}")
         emenu = QMenu(self.export_btn)
         emenu.addAction(_glyph("export", 15),
                         "导出当前页为 PDF…",
