@@ -17,16 +17,21 @@ from PySide6.QtWidgets import (QListWidget, QListWidgetItem, QMenu,
 
 # 勾选框尺寸与留白（逻辑像素）
 CHECK_BOX = 18          # 勾选框边长
-PAGE_RIGHT_GAP = 4      # 页码/勾选框与项右边缘的间距
 PAGE_TOP_GAP = 4        # 页码与项上边缘的间距
 CHECK_TOP_GAP = 6       # 勾选框与页码的间距
+# 页码中心相对「项中心」的水平偏移。
+# 实测（项宽 176/276/376）恒为 55px，是 Qt 对 icon+text 布局的结果，
+# 勾选框按同一偏移定位才能与页码对齐，且不随面板宽度漂移。
+PAGE_CENTER_OFFSET = 55
 
 
 class _ThumbDelegate(QStyledItemDelegate):
-    """在缩略图上叠加页码（右上角）与勾选框（页码正下方）。
+    """在缩略图上叠加勾选框，位置对齐页码。
 
-    页码位置与原版一致：项的右上角。勾选框放在页码下方、
-    与页码右对齐，这样两者构成一列，不破坏原有排版。
+    页码由 item 的文字渲染，Qt 把它放在「缩略图中心右侧 55px」处，
+    这个偏移与面板宽度无关（实测项宽 176/276/376 时恒为 55px）。
+    勾选框必须跟着页码走，若按 item_rect.right() 定位会贴到面板最右边，
+    拖动分隔条时就像焊死在那里、且与页码不同列。
     """
 
     def __init__(self, panel):
@@ -34,19 +39,24 @@ class _ThumbDelegate(QStyledItemDelegate):
         self._panel = panel
 
     # ---------- 几何 ----------
-    def _page_rect(self, item_rect, fm):
-        """页码文字的矩形：与原版一致，位于项的右上角。"""
-        text = self._panel.page_text()
-        w = fm.horizontalAdvance(text) + 2
+    def _page_rect(self, item_rect, fm, text):
+        """页码文字矩形。
+
+        与 Qt 的实际绘制一致：水平位置固定在「项中心 + PAGE_CENTER_OFFSET」，
+        垂直贴项顶部。
+        """
+        w = fm.horizontalAdvance(text)
         h = fm.height()
-        x = item_rect.right() - w - PAGE_RIGHT_GAP
+        cx = item_rect.center().x() + PAGE_CENTER_OFFSET
+        x = cx - w // 2
         y = item_rect.top() + PAGE_TOP_GAP
         return QRect(x, y, w, h)
 
-    def _check_rect(self, item_rect, fm):
-        """勾选框的矩形：页码正下方，与页码右对齐。"""
-        page = self._page_rect(item_rect, fm)
-        x = item_rect.right() - CHECK_BOX - PAGE_RIGHT_GAP
+    def _check_rect(self, item_rect, fm, text):
+        """勾选框矩形：与页码水平对齐（同一中心线），位于页码正下方。"""
+        page = self._page_rect(item_rect, fm, text)
+        cx = page.center().x()
+        x = cx - CHECK_BOX // 2
         y = page.bottom() + CHECK_TOP_GAP
         return QRect(x, y, CHECK_BOX, CHECK_BOX)
 
@@ -59,11 +69,9 @@ class _ThumbDelegate(QStyledItemDelegate):
             return
         row = index.row()
         fm = option.fontMetrics
-        # 页码文字与 item 的文字一致，宽度按它估算
         page_no = index.data(Qt.UserRole)
-        self._panel._current_page_text = (
-            str(int(page_no) + 1) if page_no is not None else "")
-        box = self._check_rect(option.rect, fm)
+        text = str(int(page_no) + 1) if page_no is not None else ""
+        box = self._check_rect(option.rect, fm, text)
         checked = self._panel.is_row_checked(row)
         painter.save()
         painter.setRenderHint(QPainter.Antialiasing, True)
@@ -130,14 +138,6 @@ class ThumbnailPanel(QListWidget):
         self.verticalScrollBar().valueChanged.connect(self._schedule)
 
     # ---------- 供 delegate 查询 ----------
-    def page_text(self):
-        """delegate 绘制时要对齐的页码文字。
-
-        item 的文字本身已由 Qt 画在右上角，这里只用于估算其宽度，
-        以便把勾选框放在它正下方。
-        """
-        return self._current_page_text
-
     def check_mode(self):
         return self._check_mode
 
@@ -155,7 +155,7 @@ class ThumbnailPanel(QListWidget):
         self.viewport().update()
 
     def _check_rect_for_row(self, row):
-        """某行勾选框在 viewport 坐标系中的矩形。"""
+        """某行勾选框在 viewport 坐标系中的矩形（与 delegate 同一算法）。"""
         item = self.item(row)
         if item is None:
             return None
@@ -164,13 +164,12 @@ class ThumbnailPanel(QListWidget):
             return None
         fm = self.fontMetrics()
         text = str(row + 1)
-        page = QRect(
-            r.right() - fm.horizontalAdvance(text) - 2 - PAGE_RIGHT_GAP,
-            r.top() + PAGE_TOP_GAP,
-            fm.horizontalAdvance(text) + 2,
-            fm.height())
-        x = r.right() - CHECK_BOX - PAGE_RIGHT_GAP
-        y = page.bottom() + CHECK_TOP_GAP
+        w = fm.horizontalAdvance(text)
+        h = fm.height()
+        cx = r.center().x() + PAGE_CENTER_OFFSET
+        page_bottom = r.top() + PAGE_TOP_GAP + h
+        x = cx - CHECK_BOX // 2
+        y = page_bottom + CHECK_TOP_GAP
         return QRect(x, y, CHECK_BOX, CHECK_BOX)
     def eventFilter(self, obj, event):
         """拦截勾选框点击：切换勾选，不触发翻页。"""
@@ -334,6 +333,3 @@ class ThumbnailPanel(QListWidget):
     def highlight_page(self, index):
         if 0 <= index < self.count():
             self.setCurrentRow(index)
-
-    # delegate 绘制时用来估算页码宽度（每行绘制前由 paint 更新）
-    _current_page_text = "1"
