@@ -173,33 +173,56 @@ QMenu::icon { padding-left: 6px; }
 
 /* ---- 首页 ---- */
 #HomePage { background: #f4f5f7; }
-#HomeTitle { font-size: 30px; font-weight: 700; color: #2b2d31; }
+#HomeNav { background: #fafbfc; border-right: 1px solid #e3e5e9; }
+#HomeTitle { font-size: 24px; font-weight: 700; color: #2b2d31; }
 #HomeSub { font-size: 14px; color: #8a8e95; }
 #HomeSection { font-size: 13px; font-weight: 600; color: #8a8e95; letter-spacing: 1px; }
 #HomePrimary {
     background: #4a6cf7; color: #ffffff; font-size: 14px;
-    padding: 12px 18px; border-radius: 9px; text-align: left;
+    padding: 11px 16px; border-radius: 9px; text-align: left;
 }
 #HomePrimary:hover { background: #3d5ee6; }
 #HomeSecondary {
     background: #ffffff; color: #3c3f44; font-size: 14px;
-    padding: 12px 18px; border-radius: 9px; text-align: left;
+    padding: 11px 16px; border-radius: 9px; text-align: left;
     border: 1px solid #e3e5e9;
 }
 #HomeSecondary:hover { background: #f7f8fa; }
+/* 左侧导航项：选中态用主题蓝底色，和右侧内容区区分开 */
+#HomeNavItem {
+    background: transparent; color: #3c3f44; border: none;
+    padding: 9px 14px; border-radius: 8px; text-align: left;
+    font-size: 14px;
+}
+#HomeNavItem:hover { background: #eef0f3; }
+#HomeNavItem:checked { background: #e4e9ff; color: #2b47b8; font-weight: 600; }
+#HomeNavSub {
+    background: transparent; color: #5a5e66; border: none;
+    padding: 7px 12px; border-radius: 7px; text-align: left;
+    font-size: 13px;
+}
+#HomeNavSub:hover { background: #eef0f3; }
+#HomeNavSub:checked { background: #eef2ff; color: #2b47b8; }
 #RecentList {
     background: #ffffff; border: 1px solid #e3e5e9; border-radius: 9px;
+    outline: none;
 }
+#RecentList::item {
+    padding: 7px 10px; border-radius: 7px; margin: 2px 4px;
+    color: #2b2d31;
+}
+#RecentList::item:hover { background: #f2f4f7; }
 #LinkBtn {
     background: transparent; color: #4a6cf7; border: none;
     padding: 2px 6px; font-size: 12px; border-radius: 5px;
 }
 #LinkBtn:hover { background: #eef2ff; }
 #LinkBtn:pressed { background: #e0e7ff; }
+#LinkBtn:disabled { color: #c0c4ca; }
 #ConvertCard {
     background: #ffffff; border: 1px solid #e3e5e9; border-radius: 12px;
 }
-#CardTitle { font-size: 17px; font-weight: 700; color: #2b2d31; }
+#CardTitle { font-size: 16px; font-weight: 700; color: #2b2d31; }
 #CardHint { font-size: 12px; color: #8a8e95; }
 #ImageList {
     background: #fafbfc; border: 1px solid #e8eaee; border-radius: 8px;
@@ -507,10 +530,19 @@ class MainWindow(QMainWindow):
         self.splitter.addWidget(self.stack)
         self.splitter.setStretchFactor(0, 0)
         self.splitter.setStretchFactor(1, 1)
-        self.splitter.setSizes([200, 1160])
+        # 恢复上次拖动的侧栏宽度（用户手动拖过才用记忆值，否则用默认 200）
+        saved_w = int(self._set.get("sidebar_width", 0) or 0)
+        if 60 <= saved_w <= 2000:
+            self.splitter.setSizes([saved_w, max(200, 1360 - saved_w)])
+            self._sidebar_last = saved_w
+        else:
+            self.splitter.setSizes([200, 1160])
         self.splitter.setChildrenCollapsible(True)
         self.splitter.setHandleWidth(1)
         self.setCentralWidget(self.splitter)
+
+        # 侧栏宽度变化时记住，关闭程序时写回设置
+        self.splitter.splitterMoved.connect(self._on_splitter_moved)
 
         # ---- 状态栏 ----
         sb = self.statusBar()
@@ -547,7 +579,7 @@ class MainWindow(QMainWindow):
         a.setShortcut(QKeySequence("Ctrl+O"))
         a.triggered.connect(self.open_file)
 
-        a = m.addAction(_glyph("image", 15), "图片转 PDF…")
+        a = m.addAction(_glyph("image", 15), "转 PDF…")
         a.triggered.connect(self._goto_convert)
 
         # 导出：与工具栏下拉按钮保持一致的三个入口
@@ -565,21 +597,6 @@ class MainWindow(QMainWindow):
         a.triggered.connect(self.export_images)
 
         m.addSeparator()
-
-        # 清晰度快捷开关：设置里已有完整选项，这里给一个随手可切的入口
-        clarity = m.addMenu(_glyph("zoom_in", 15), "PDF 显示清晰度")
-        cur_scale = self._clean_render_scale(
-            getattr(self, "_set", {}).get("render_scale", 1.0))
-        from settings_dialog import CLARITY_SCALES, DEFAULT_CLARITY_INDEX
-        labels = ["流畅", "标准", "清晰", "超清"]
-        group = []
-        for i, (lab, val) in enumerate(zip(labels, CLARITY_SCALES)):
-            a = clarity.addAction(lab)
-            a.setCheckable(True)
-            a.setChecked(abs(val - cur_scale) < 1e-6)
-            a.triggered.connect(
-                lambda _checked=False, v=val: self.set_render_scale(v))
-            group.append(a)
 
         a = m.addAction(_glyph("settings", 15), "设置…")
         a.triggered.connect(self.open_settings)
@@ -717,6 +734,8 @@ class MainWindow(QMainWindow):
             "ocr_output": int(s.value("ocr_output", 0)),
             "ocr_dpi": int(s.value("ocr_dpi", 300)),
             "render_scale": float(s.value("render_scale", 1.0)),
+            # 侧栏（缩略图面板）宽度：拖动分隔条后记住，下次打开沿用
+            "sidebar_width": int(s.value("sidebar_width", 0) or 0),
         }
 
     def apply_settings(self):
@@ -818,7 +837,9 @@ class MainWindow(QMainWindow):
             "PDF 显示清晰度已切换为 %.2g 倍。" % v, 3000)
 
     def _goto_convert(self):
+        """菜单「转 PDF」：回到首页并切到转 PDF 那一页。"""
         self._show_home()
+        self.home._show_convert()
 
     # ================= 首页 / 标签 =================
     def _show_home(self):
@@ -1204,6 +1225,24 @@ class MainWindow(QMainWindow):
             self.splitter.setSizes([max(0, total - wi), wi])
 
     sidebarWidth = Property(float, _get_sidebar_width, _set_sidebar_width)
+
+    def _on_splitter_moved(self, _pos, _index):
+        """用户拖动分隔条后记住侧栏宽度，下次打开沿用。
+
+        只在侧栏可见且宽度合理时记录：折叠动画期间会经过各种中间值，
+        不能把 0 当成用户意图写进设置。
+        """
+        if not self.sidebar.isVisible():
+            return
+        idx = self.splitter.indexOf(self.sidebar)
+        if idx < 0:
+            return
+        w = self.splitter.sizes()[idx]
+        if w < 60:
+            return
+        self._sidebar_last = w
+        self._set["sidebar_width"] = w
+        QSettings("CuckooPDF", "Reader").setValue("sidebar_width", w)
 
     # ================= 工具 =================
     def _clear_tools(self, keep=None):

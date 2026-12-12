@@ -1,346 +1,485 @@
-import os
+"""首页：左侧导航 + 右侧内容区。
 
-import pymupdf as fitz
-from PySide6.QtCore import Qt, Signal, QSize, QThread, QObject
-from PySide6.QtGui import QIcon, QPixmap, QImage, QPainter, QColor, QFont
+左侧：标题「PDF 阅读器」→「打开 PDF 文件」→「转 PDF」
+      →「最近」（默认选中）/「本地」（桌面、下载、此电脑）
+
+右侧随左侧选中项变化：
+- 最近：按文件修改时间分组（今天 / 昨天 / 7 天内 / 一个月内 / 很久以前）
+- 本地：列出所选目录下的 PDF 与文件夹，文件夹可逐层进入，PDF 直接打开
+- 转 PDF：弹出独立对话框（图片转 PDF / Word 转 PDF）
+"""
+
+import os
+import time
+
+from PySide6.QtCore import Qt, Signal, QSize
+from PySide6.QtGui import QIcon, QPixmap, QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QListWidget,
-    QListWidgetItem, QFileDialog, QMessageBox, QComboBox, QSpinBox,
-    QAbstractItemView, QFrame, QSizePolicy, QProgressBar
+    QListWidgetItem, QFileDialog, QMessageBox, QFrame, QStackedWidget,
+    QAbstractItemView, QSizePolicy, QDialog
 )
 
 
-IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff",
-              ".webp", ".jfif")
+# ---------- 图标（矢量绘制，避免字体符号在不同环境显示异常）----------
+def _icon(kind, size=16, color="#3c3f44"):
+    from title_bar import _glyph
+    return _glyph(kind, size, color)
 
 
-class _ConvertWorker(QObject):
-    finished = Signal(str)
-    failed = Signal(str)
-    progress = Signal(int, int)
+def _folder_icon(size=20, color="#f0b429"):
+    pm = QPixmap(size, size)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(color))
+    s = float(size)
+    p.drawRoundedRect(int(s * 0.1), int(s * 0.28),
+                      int(s * 0.8), int(s * 0.56), 2, 2)
+    p.drawRoundedRect(int(s * 0.1), int(s * 0.18),
+                      int(s * 0.36), int(s * 0.2), 2, 2)
+    p.end()
+    return QIcon(pm)
 
-    def __init__(self, images, out_path, page_size, margin, fit_mode):
-        super().__init__()
-        self.images = images
-        self.out_path = out_path
-        self.page_size = page_size
-        self.margin = margin
-        self.fit_mode = fit_mode
 
-    def run(self):
-        try:
-            doc = fitz.open()
-            total = len(self.images)
-            for i, path in enumerate(self.images):
-                self.progress.emit(i + 1, total)
-                img = self._load_image(path)
-                if img is None:
-                    continue
-                pw, ph = self._page_dims()
-                page = doc.new_page(width=pw, height=ph)
-                iw, ih = img["w"], img["h"]
-                m = self.margin
-                aw, ah = pw - 2 * m, ph - 2 * m
-                if self.fit_mode == "contain":
-                    scale = min(aw / iw, ah / ih)
-                elif self.fit_mode == "cover":
-                    scale = max(aw / iw, ah / ih)
-                else:
-                    scale = 1.0
-                dw, dh = iw * scale, ih * scale
-                x = m + (aw - dw) / 2.0
-                y = m + (ah - dh) / 2.0
-                rect = fitz.Rect(x, y, x + dw, y + dh)
-                page.insert_image(rect, filename=path)
-            doc.save(self.out_path, deflate=True, garbage=3)
-            doc.close()
-            self.finished.emit(self.out_path)
-        except Exception as e:
-            self.failed.emit(str(e))
+def _pdf_icon(size=20, color="#e5484d"):
+    pm = QPixmap(size, size)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(color))
+    s = float(size)
+    p.drawRoundedRect(int(s * 0.2), int(s * 0.12),
+                      int(s * 0.6), int(s * 0.76), 2, 2)
+    p.setPen(QPen(QColor(255, 255, 255), 1.6))
+    p.drawLine(int(s * 0.32), int(s * 0.42), int(s * 0.68), int(s * 0.42))
+    p.drawLine(int(s * 0.32), int(s * 0.58), int(s * 0.68), int(s * 0.58))
+    p.end()
+    return QIcon(pm)
 
-    def _page_dims(self):
-        if self.page_size == "A4":
-            return 595.0, 842.0
-        if self.page_size == "A4L":
-            return 842.0, 595.0
-        if self.page_size == "Letter":
-            return 612.0, 792.0
-        return 595.0, 842.0
 
-    def _load_image(self, path):
-        try:
-            pix = fitz.Pixmap(path)
-            if pix.n - pix.alpha >= 4:
-                pix = fitz.Pixmap(fitz.csRGB, pix)
-            return {"w": float(pix.width), "h": float(pix.height)}
-        except Exception:
-            return None
+# ---------- 时间分组 ----------
+def _group_of(mtime, now=None):
+    """按修改时间归组。返回 (组名, 组内排序用的时间戳)。"""
+    if now is None:
+        now = time.time()
+    today_start = now - (now % 86400)          # 今天 0 点
+    if mtime >= today_start:
+        return "今天"
+    if mtime >= today_start - 86400:
+        return "昨天"
+    if mtime >= now - 7 * 86400:
+        return "7 天内"
+    if mtime >= now - 30 * 86400:
+        return "一个月内"
+    return "很久以前"
+
+
+GROUP_ORDER = ["今天", "昨天", "7 天内", "一个月内", "很久以前"]
 
 
 class HomePage(QWidget):
-    """首页：新建/打开入口 + 图片转 PDF。"""
+    """首页：左侧导航 + 右侧内容区。"""
 
     open_pdf_requested = Signal()
-    images_to_pdf_requested = Signal(list)
     recent_requested = Signal(str)
     clear_recent_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("HomePage")
-        self._images = []
-        self._thread = None
-        self._worker = None
+        self._recent = []
+        self._cur_dir = None
         self._build_ui()
 
+    # ================= UI =================
     def _build_ui(self):
-        outer = QVBoxLayout(self)
+        outer = QHBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
 
-        body = QHBoxLayout()
-        body.setContentsMargins(48, 40, 48, 40)
-        body.setSpacing(40)
-        outer.addLayout(body, 1)
-
-        # ---- 左：入口按钮 + 最近文件 ----
-        left = QVBoxLayout()
-        left.setSpacing(14)
+        # ---- 左侧导航 ----
+        nav = QFrame()
+        nav.setObjectName("HomeNav")
+        nav.setFixedWidth(220)
+        nl = QVBoxLayout(nav)
+        nl.setContentsMargins(20, 28, 16, 20)
+        nl.setSpacing(6)
 
         title = QLabel("PDF 阅读器")
         title.setObjectName("HomeTitle")
-        left.addWidget(title)
-
-        sub = QLabel("阅读 · 批注 · 转换")
-        sub.setObjectName("HomeSub")
-        left.addWidget(sub)
-        left.addSpacing(18)
+        nl.addWidget(title)
+        nl.addSpacing(18)
 
         self.btn_open = QPushButton("打开 PDF 文件")
         self.btn_open.setObjectName("HomePrimary")
         self.btn_open.setCursor(Qt.PointingHandCursor)
         self.btn_open.clicked.connect(self.open_pdf_requested)
-        left.addWidget(self.btn_open)
+        nl.addWidget(self.btn_open)
 
-        self.btn_img = QPushButton("图片转 PDF")
-        self.btn_img.setObjectName("HomeSecondary")
-        self.btn_img.setCursor(Qt.PointingHandCursor)
-        self.btn_img.clicked.connect(self._pick_images)
-        left.addWidget(self.btn_img)
+        self.btn_convert = QPushButton("转 PDF")
+        self.btn_convert.setObjectName("HomeSecondary")
+        self.btn_convert.setCursor(Qt.PointingHandCursor)
+        self.btn_convert.clicked.connect(self._show_convert)
+        nl.addWidget(self.btn_convert)
 
-        left.addSpacing(16)
-        row_rc = QHBoxLayout()
-        row_rc.setContentsMargins(0, 0, 0, 0)
-        rc = QLabel("最近打开")
-        rc.setObjectName("HomeSection")
-        row_rc.addWidget(rc)
-        row_rc.addStretch(1)
+        nl.addSpacing(18)
+
+        self.btn_recent = QPushButton("最近")
+        self.btn_recent.setObjectName("HomeNavItem")
+        self.btn_recent.setCursor(Qt.PointingHandCursor)
+        self.btn_recent.setCheckable(True)
+        self.btn_recent.clicked.connect(lambda: self._select("recent"))
+        nl.addWidget(self.btn_recent)
+
+        self.btn_local = QPushButton("本地")
+        self.btn_local.setObjectName("HomeNavItem")
+        self.btn_local.setCursor(Qt.PointingHandCursor)
+        self.btn_local.setCheckable(True)
+        self.btn_local.clicked.connect(lambda: self._select("local"))
+        nl.addWidget(self.btn_local)
+
+        # 「本地」展开后的三个入口
+        self.local_box = QWidget()
+        lb = QVBoxLayout(self.local_box)
+        lb.setContentsMargins(14, 2, 0, 2)
+        lb.setSpacing(2)
+        self.btn_desktop = self._sub_item("桌面", self._open_desktop)
+        self.btn_downloads = self._sub_item("下载", self._open_downloads)
+        self.btn_computer = self._sub_item("此电脑", self._open_computer)
+        for b in (self.btn_desktop, self.btn_downloads, self.btn_computer):
+            lb.addWidget(b)
+        self.local_box.setVisible(False)
+        nl.addWidget(self.local_box)
+
+        nl.addStretch(1)
+        outer.addWidget(nav)
+
+        # ---- 右侧内容区 ----
+        self.stack = QStackedWidget()
+        outer.addWidget(self.stack, 1)
+
+        self._build_recent_page()
+        self._build_local_page()
+        self._build_convert_page()
+
+        self._select("recent")
+
+    def _sub_item(self, text, slot):
+        b = QPushButton(text)
+        b.setObjectName("HomeNavSub")
+        b.setCursor(Qt.PointingHandCursor)
+        b.setCheckable(True)
+        b.clicked.connect(slot)
+        return b
+
+    # ---------- 最近 ----------
+    def _build_recent_page(self):
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(28, 28, 28, 24)
+        lay.setSpacing(10)
+
+        head = QHBoxLayout()
+        lbl = QLabel("最近打开")
+        lbl.setObjectName("HomeSection")
+        head.addWidget(lbl)
+        head.addStretch(1)
         self.btn_clear_recent = QPushButton("清空历史")
         self.btn_clear_recent.setObjectName("LinkBtn")
         self.btn_clear_recent.setCursor(Qt.PointingHandCursor)
-        self.btn_clear_recent.setToolTip("清空最近打开记录")
         self.btn_clear_recent.clicked.connect(self.clear_recent_requested)
-        row_rc.addWidget(self.btn_clear_recent)
-        left.addLayout(row_rc)
+        head.addWidget(self.btn_clear_recent)
+        lay.addLayout(head)
 
         self.recent = QListWidget()
         self.recent.setObjectName("RecentList")
-        self.recent.itemDoubleClicked.connect(
-            lambda it: self.recent_requested.emit(it.data(Qt.UserRole)))
-        left.addWidget(self.recent, 1)
+        self.recent.setSelectionMode(QAbstractItemView.NoSelection)
+        self.recent.itemDoubleClicked.connect(self._on_recent_activated)
+        lay.addWidget(self.recent, 1)
 
-        body.addLayout(left, 3)
+        self.lbl_recent_empty = QLabel("还没有打开过任何 PDF")
+        self.lbl_recent_empty.setAlignment(Qt.AlignCenter)
+        self.lbl_recent_empty.setStyleSheet("color:#a0a4ab;")
+        self.lbl_recent_empty.setVisible(False)
+        lay.addWidget(self.lbl_recent_empty)
 
-        # ---- 右：图片转 PDF 工作区 ----
-        right = QFrame()
-        right.setObjectName("ConvertCard")
-        rl = QVBoxLayout(right)
-        rl.setContentsMargins(22, 20, 22, 20)
-        rl.setSpacing(12)
+        self.stack.addWidget(page)
 
-        h = QLabel("图片转 PDF")
-        h.setObjectName("CardTitle")
-        rl.addWidget(h)
+    # ---------- 本地 ----------
+    def _build_local_page(self):
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(28, 28, 28, 24)
+        lay.setSpacing(10)
 
-        hint = QLabel("选择图片后将按顺序合并为一个 PDF，可拖拽调整顺序")
-        hint.setObjectName("CardHint")
-        hint.setWordWrap(True)
-        rl.addWidget(hint)
+        head = QHBoxLayout()
+        self.btn_up = QPushButton("↑ 上级")
+        self.btn_up.setObjectName("LinkBtn")
+        self.btn_up.setCursor(Qt.PointingHandCursor)
+        self.btn_up.clicked.connect(self._go_up)
+        head.addWidget(self.btn_up)
+        self.lbl_path = QLabel("")
+        self.lbl_path.setObjectName("HomeSection")
+        self.lbl_path.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        head.addWidget(self.lbl_path, 1)
+        lay.addLayout(head)
 
-        self.img_list = QListWidget()
-        self.img_list.setObjectName("ImageList")
-        self.img_list.setSelectionMode(QAbstractItemView.ExtendedSelection)
-        self.img_list.setDragDropMode(QAbstractItemView.InternalMove)
-        self.img_list.setIconSize(QSize(52, 52))
-        rl.addWidget(self.img_list, 1)
+        self.local_list = QListWidget()
+        self.local_list.setObjectName("RecentList")
+        self.local_list.setSelectionMode(QAbstractItemView.NoSelection)
+        self.local_list.itemDoubleClicked.connect(self._on_local_activated)
+        lay.addWidget(self.local_list, 1)
 
-        row = QHBoxLayout()
-        self.btn_add = QPushButton("添加图片")
-        self.btn_add.clicked.connect(self._pick_images)
-        self.btn_del = QPushButton("移除")
-        self.btn_del.clicked.connect(self._remove_selected)
-        self.btn_up = QPushButton("上移")
-        self.btn_up.clicked.connect(lambda: self._move(-1))
-        self.btn_down = QPushButton("下移")
-        self.btn_down.clicked.connect(lambda: self._move(1))
-        self.btn_clear = QPushButton("清空")
-        self.btn_clear.clicked.connect(self._clear_images)
-        for b in (self.btn_add, self.btn_del, self.btn_up,
-                  self.btn_down, self.btn_clear):
-            row.addWidget(b)
-        row.addStretch(1)
-        rl.addLayout(row)
+        self.lbl_local_empty = QLabel("这个文件夹里没有 PDF")
+        self.lbl_local_empty.setAlignment(Qt.AlignCenter)
+        self.lbl_local_empty.setStyleSheet("color:#a0a4ab;")
+        self.lbl_local_empty.setVisible(False)
+        lay.addWidget(self.lbl_local_empty)
 
-        opt = QHBoxLayout()
-        opt.setSpacing(8)
-        opt.addWidget(QLabel("纸张"))
-        self.cmb_size = QComboBox()
-        self.cmb_size.addItems(["A4", "A4 横向", "Letter"])
-        opt.addWidget(self.cmb_size)
-        opt.addWidget(QLabel("边距"))
-        self.spin_margin = QSpinBox()
-        self.spin_margin.setRange(0, 120)
-        self.spin_margin.setValue(24)
-        self.spin_margin.setSuffix(" pt")
-        opt.addWidget(self.spin_margin)
-        opt.addWidget(QLabel("适应"))
-        self.cmb_fit = QComboBox()
-        self.cmb_fit.addItems(["完整显示", "填满页面", "原始尺寸"])
-        opt.addWidget(self.cmb_fit)
-        opt.addStretch(1)
-        rl.addLayout(opt)
+        self.stack.addWidget(page)
 
-        self.progress = QProgressBar()
-        self.progress.setVisible(False)
-        self.progress.setTextVisible(True)
-        rl.addWidget(self.progress)
+    # ---------- 转 PDF ----------
+    def _build_convert_page(self):
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(28, 28, 28, 24)
+        lay.setSpacing(14)
 
-        self.btn_convert = QPushButton("生成 PDF")
-        self.btn_convert.setObjectName("HomePrimary")
-        self.btn_convert.setCursor(Qt.PointingHandCursor)
-        self.btn_convert.clicked.connect(self._convert)
-        rl.addWidget(self.btn_convert)
+        lbl = QLabel("转 PDF")
+        lbl.setObjectName("HomeSection")
+        lay.addWidget(lbl)
 
-        body.addWidget(right, 4)
+        for text, sub, slot in (
+                ("图片转 PDF",
+                 "把多张图片按顺序合并成一个 PDF",
+                 self._convert_images),
+                ("Word 转 PDF",
+                 "支持 .doc / .docx / .rtf / .odt / .wps，可批量转换",
+                 self._convert_word)):
+            card = QFrame()
+            card.setObjectName("ConvertCard")
+            cl = QVBoxLayout(card)
+            cl.setContentsMargins(18, 14, 18, 14)
+            cl.setSpacing(6)
+            t = QLabel(text)
+            t.setObjectName("CardTitle")
+            cl.addWidget(t)
+            s = QLabel(sub)
+            s.setObjectName("CardHint")
+            s.setWordWrap(True)
+            cl.addWidget(s)
+            b = QPushButton("开始")
+            b.setObjectName("HomeSecondary")
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(slot)
+            cl.addWidget(b, 0, Qt.AlignLeft)
+            lay.addWidget(card)
 
-    # ---------- 图片列表 ----------
-    def _pick_images(self):
-        files, _ = QFileDialog.getOpenFileNames(
-            self, "选择图片", "",
-            "图片 (*.png *.jpg *.jpeg *.bmp *.gif *.tif *.tiff *.webp *.jfif);;"
-            "所有文件 (*.*)")
-        if files:
-            self.add_images(files)
+        lay.addStretch(1)
+        self.stack.addWidget(page)
 
-    def add_images(self, files):
-        for f in files:
-            if os.path.splitext(f)[1].lower() not in IMAGE_EXTS:
+    # ================= 导航 =================
+    def _select(self, which):
+        self.btn_recent.setChecked(which == "recent")
+        self.btn_local.setChecked(which == "local")
+        self.local_box.setVisible(which == "local")
+        if which == "recent":
+            self.stack.setCurrentIndex(0)
+        elif which == "local":
+            self.stack.setCurrentIndex(1)
+            if self._cur_dir is None:
+                self._open_desktop()
+        else:
+            self.stack.setCurrentIndex(2)
+        # 离开「本地」时收起子项的勾选态
+        if which != "local":
+            for b in (self.btn_desktop, self.btn_downloads,
+                      self.btn_computer):
+                b.setChecked(False)
+
+    def _show_convert(self):
+        self._select("convert")
+
+    # ================= 最近 =================
+    def set_recent(self, paths):
+        self._recent = list(paths or [])
+        self.recent.clear()
+        now = time.time()
+        groups = {}
+        for p in self._recent:
+            try:
+                mt = os.path.getmtime(p)
+            except Exception:
+                mt = 0.0
+            g = _group_of(mt, now) if mt else "很久以前"
+            groups.setdefault(g, []).append((mt, p))
+
+        for g in GROUP_ORDER:
+            items = groups.get(g)
+            if not items:
                 continue
-            self._images.append(f)
-            item = QListWidgetItem(os.path.basename(f))
-            item.setData(Qt.UserRole, f)
-            item.setIcon(self._thumb(f))
-            item.setToolTip(f)
-            self.img_list.addItem(item)
-        self._update_buttons()
+            items.sort(key=lambda t: -t[0])
+            header = QListWidgetItem(g)
+            header.setFlags(Qt.ItemIsEnabled)      # 不可选中、不可双击
+            header.setData(Qt.UserRole, None)
+            font = header.font()
+            font.setPointSizeF(max(7.0, font.pointSizeF() - 1.0))
+            font.setBold(True)
+            header.setFont(font)
+            header.setForeground(QColor("#8a8e95"))
+            self.recent.addItem(header)
+            for mt, p in items:
+                it = QListWidgetItem(os.path.basename(p))
+                it.setData(Qt.UserRole, p)
+                it.setIcon(_pdf_icon(18))
+                it.setToolTip(p)
+                self.recent.addItem(it)
 
-    def _thumb(self, path):
-        pm = QPixmap(path)
-        if pm.isNull():
-            ph = QPixmap(52, 52)
-            ph.fill(QColor(230, 232, 236))
-            return QIcon(ph)
-        return QIcon(pm.scaled(52, 52, Qt.KeepAspectRatio,
-                               Qt.SmoothTransformation))
+        empty = not any(groups.values())
+        self.lbl_recent_empty.setVisible(empty)
+        self.recent.setVisible(not empty)
+        self.btn_clear_recent.setVisible(bool(self._recent))
 
-    def _remove_selected(self):
-        for it in self.img_list.selectedItems():
-            r = self.img_list.row(it)
-            self.img_list.takeItem(r)
-            if 0 <= r < len(self._images):
-                del self._images[r]
-        self._update_buttons()
+    def _on_recent_activated(self, item):
+        p = item.data(Qt.UserRole)
+        if p:
+            self.recent_requested.emit(p)
 
-    def _move(self, delta):
-        r = self.img_list.currentRow()
-        nr = r + delta
-        if r < 0 or nr < 0 or nr >= self.img_list.count():
+    # ================= 本地 =================
+    def _open_desktop(self):
+        self._enter_dir(self._known_dir("Desktop") or
+                        os.path.join(os.path.expanduser("~"), "Desktop"),
+                        self.btn_desktop)
+
+    def _open_downloads(self):
+        self._enter_dir(self._known_dir("Downloads") or
+                        os.path.join(os.path.expanduser("~"), "Downloads"),
+                        self.btn_downloads)
+
+    def _open_computer(self):
+        # 「此电脑」列出各磁盘根目录
+        self._cur_dir = ""
+        self._render_computer()
+        self._select_sub(self.btn_computer)
+        self.lbl_path.setText("此电脑")
+        self.btn_up.setEnabled(False)
+
+    def _known_dir(self, name):
+        """取「桌面」「下载」等已知目录的真实路径（用户可能改过位置）。"""
+        try:
+            import winreg
+            with winreg.OpenKey(
+                    winreg.HKEY_CURRENT_USER,
+                    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer"
+                    r"\User Shell Folders") as k:
+                val, _ = winreg.QueryValueEx(k, name)
+                return os.path.expandvars(val)
+        except Exception:
+            return None
+
+    def _select_sub(self, btn):
+        for b in (self.btn_desktop, self.btn_downloads, self.btn_computer):
+            b.setChecked(b is btn)
+
+    def _enter_dir(self, path, btn=None):
+        if not path or not os.path.isdir(path):
+            QMessageBox.information(self, "提示", "文件夹不存在：\n%s" % path)
             return
-        it = self.img_list.takeItem(r)
-        self.img_list.insertItem(nr, it)
-        self.img_list.setCurrentRow(nr)
-        self._images[r], self._images[nr] = self._images[nr], self._images[r]
+        self._cur_dir = path
+        if btn is not None:
+            self._select_sub(btn)
+        self._render_dir(path)
+        self.lbl_path.setText(path)
+        self.btn_up.setEnabled(True)
 
-    def _clear_images(self):
-        self.img_list.clear()
-        self._images = []
-        self._update_buttons()
+    def _render_computer(self):
+        self.local_list.clear()
+        import string
+        for letter in string.ascii_uppercase:
+            root = "%s:\\" % letter
+            if os.path.isdir(root):
+                it = QListWidgetItem("本地磁盘 (%s:)" % letter)
+                it.setData(Qt.UserRole, root)
+                it.setData(Qt.UserRole + 1, "dir")
+                it.setIcon(_folder_icon(20, "#8a9099"))
+                self.local_list.addItem(it)
+        self.lbl_local_empty.setVisible(self.local_list.count() == 0)
+        self.local_list.setVisible(self.local_list.count() > 0)
 
-    def _update_buttons(self):
-        n = len(self._images)
-        self.btn_convert.setEnabled(n > 0)
-        self.btn_convert.setText(
-            "生成 PDF" if n == 0 else "生成 PDF（%d 张图片）" % n)
-
-    # ---------- 转换 ----------
-    def _convert(self):
-        if not self._images:
+    def _render_dir(self, path):
+        self.local_list.clear()
+        dirs = []
+        pdfs = []
+        try:
+            with os.scandir(path) as it:
+                for e in it:
+                    try:
+                        if e.is_dir(follow_symlinks=False):
+                            if not e.name.startswith("."):
+                                dirs.append(e.name)
+                        elif e.is_file(follow_symlinks=False):
+                            if e.name.lower().endswith(".pdf"):
+                                pdfs.append(e.name)
+                    except Exception:
+                        continue
+        except Exception as ex:
+            QMessageBox.information(self, "无法读取", str(ex))
             return
-        out, _ = QFileDialog.getSaveFileName(
-            self, "保存 PDF", "新建文档.pdf", "PDF 文件 (*.pdf)")
-        if not out:
+        dirs.sort(key=str.lower)
+        pdfs.sort(key=str.lower)
+        # 文件夹在前，PDF 在后
+        for name in dirs:
+            it = QListWidgetItem(name)
+            it.setData(Qt.UserRole, os.path.join(path, name))
+            it.setData(Qt.UserRole + 1, "dir")
+            it.setIcon(_folder_icon(20))
+            self.local_list.addItem(it)
+        for name in pdfs:
+            it = QListWidgetItem(name)
+            it.setData(Qt.UserRole, os.path.join(path, name))
+            it.setData(Qt.UserRole + 1, "pdf")
+            it.setIcon(_pdf_icon(18))
+            self.local_list.addItem(it)
+        empty = self.local_list.count() == 0
+        self.lbl_local_empty.setVisible(empty)
+        self.local_list.setVisible(not empty)
+
+    def _on_local_activated(self, item):
+        path = item.data(Qt.UserRole)
+        kind = item.data(Qt.UserRole + 1)
+        if not path:
             return
-        if not out.lower().endswith(".pdf"):
-            out += ".pdf"
-
-        size = ["A4", "A4L", "Letter"][self.cmb_size.currentIndex()]
-        fit = ["contain", "cover", "none"][self.cmb_fit.currentIndex()]
-
-        self.progress.setVisible(True)
-        self.progress.setRange(0, len(self._images))
-        self.progress.setValue(0)
-        self.btn_convert.setEnabled(False)
-
-        self._worker = _ConvertWorker(
-            list(self._images), out, size, self.spin_margin.value(), fit)
-        self._thread = QThread(self)
-        self._worker.moveToThread(self._thread)
-        self._thread.started.connect(self._worker.run)
-        self._worker.progress.connect(self._on_progress)
-        self._worker.finished.connect(self._on_done)
-        self._worker.failed.connect(self._on_fail)
-        self._thread.start()
-
-    def _on_progress(self, cur, total):
-        self.progress.setValue(cur)
-
-    def _on_done(self, path):
-        self._stop_thread()
-        self.progress.setVisible(False)
-        self.btn_convert.setEnabled(True)
-        r = QMessageBox.question(
-            self, "完成", "PDF 已生成：\n%s\n\n是否立即打开？" % path,
-            QMessageBox.Yes | QMessageBox.No)
-        if r == QMessageBox.Yes:
+        if kind == "dir":
+            self._enter_dir(path)
+        else:
             self.recent_requested.emit(path)
 
-    def _on_fail(self, msg):
-        self._stop_thread()
-        self.progress.setVisible(False)
-        self.btn_convert.setEnabled(True)
-        QMessageBox.critical(self, "生成失败", msg)
+    def _go_up(self):
+        if not self._cur_dir:
+            return
+        parent = os.path.dirname(os.path.normpath(self._cur_dir))
+        if not parent or parent == self._cur_dir:
+            self._open_computer()
+            return
+        if len(parent) <= 3 and parent.endswith(":\\"):
+            self._open_computer()
+            return
+        self._enter_dir(parent)
 
-    def _stop_thread(self):
-        if self._thread is not None:
-            self._thread.quit()
-            self._thread.wait(3000)
-            self._thread = None
+    # ================= 转 PDF =================
+    def _convert_images(self):
+        from convert_dialogs import ImageToPdfDialog
+        dlg = ImageToPdfDialog(self.window())
+        if dlg.exec() == QDialog.Accepted and getattr(
+                dlg, "generated_path", None):
+            self.recent_requested.emit(dlg.generated_path)
 
-    # ---------- 最近文件 ----------
-    def set_recent(self, paths):
-        self.recent.clear()
-        for p in paths:
-            it = QListWidgetItem(os.path.basename(p))
-            it.setData(Qt.UserRole, p)
-            it.setToolTip(p)
-            self.recent.addItem(it)
-        self.btn_clear_recent.setVisible(bool(paths))
+    def _convert_word(self):
+        from convert_dialogs import WordToPdfDialog
+        dlg = WordToPdfDialog(self.window())
+        if dlg.exec() == QDialog.Accepted and getattr(
+                dlg, "generated_paths", None):
+            self.recent_requested.emit(dlg.generated_paths[0])
