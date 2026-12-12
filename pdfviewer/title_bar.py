@@ -1,11 +1,12 @@
 import math
 
-from PySide6.QtCore import Qt, Signal, QSize, QPoint, QPointF, QRectF
+from PySide6.QtCore import (Qt, Signal, QSize, QPoint, QPointF, QRectF,
+                            QEvent)
 from PySide6.QtGui import (QIcon, QColor, QPainter, QPixmap, QPen,
                            QPainterPath)
 from PySide6.QtWidgets import (QWidget, QHBoxLayout, QLabel, QTabBar,
                                QToolButton, QSizePolicy, QStyle,
-                               QStylePainter, QStyleOptionTab)
+                               QStylePainter, QStyleOptionTab, QApplication)
 
 
 def _glyph(kind, size=12, color="#3c3f44"):
@@ -364,6 +365,14 @@ class TitleBar(QWidget):
 
         self._update_tabs_visibility()
 
+        # hover 校正：拖动标签时 Qt 内部处理所有鼠标事件，装在标签栏或
+        # 按钮上的过滤器一律收不到（实测 0 个 MouseMove）。
+        # 只有装在 QApplication 上的全局过滤器能拿到，
+        # 因此这里注册全局过滤器，收到 MouseMove 就按真实坐标校正。
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)
+
     # ---------- 标签管理 ----------
     def set_home_mode(self, on):
         """首页状态：标签栏不显示选中态（配合 tab_clicked 一起使用）。"""
@@ -450,6 +459,55 @@ class TitleBar(QWidget):
     def _show_menu(self):
         self.menu_requested.emit(
             self.menu_btn.mapToGlobal(QPoint(0, self.menu_btn.height())))
+        # 菜单是模态 exec()，期间鼠标被菜单抓住，关闭后按钮收不到
+        # Leave 事件，hover 底色会一直残留（实测关闭后底色仍为 #e8eaee）。
+        # 关闭后主动清掉 hoverOn；鼠标若真的还停在按钮上，
+        # 下一次 MouseMove 事件会立刻把它设回来。
+        self.menu_btn.setProperty("hoverOn", "0")
+        self.menu_btn.style().unpolish(self.menu_btn)
+        self.menu_btn.style().polish(self.menu_btn)
+        self.menu_btn.update()
+
+    def _refresh_hover(self, btn, global_pos):
+        """按鼠标位置刷新按钮的 hover 状态。
+
+        Qt 在弹出菜单、拖动标签等场景下会吞掉 Enter/Leave 事件，
+        导致按钮的 hover 样式与真实鼠标位置不符（"菜单关了小方格还在"
+        或"滑到加号上却没反应"）。
+
+        不用 WA_UnderMouse：那是 Qt 内部属性，手动改它不会让样式表重算。
+        改用动态属性 hoverOn，由样式表 QToolButton[hoverOn="1"] 接管。
+        """
+        pos = btn.mapFromGlobal(global_pos)
+        inside = btn.rect().contains(pos)
+        want = "1" if inside else "0"
+        if btn.property("hoverOn") == want:
+            return          # 状态已正确，不必重算样式
+        btn.setProperty("hoverOn", want)
+        btn.style().unpolish(btn)
+        btn.style().polish(btn)
+        btn.update()
+
+    def eventFilter(self, obj, event):
+        """用全局鼠标移动事件驱动 hover 状态。
+
+        拖动标签时 Qt 在 QTabBar 内部消化所有鼠标事件，装在标签栏或
+        按钮上的过滤器一律收不到（实测 0 个 MouseMove），只有装在
+        QApplication 上的过滤器能拿到。
+
+        这里刻意不用定时器读 QCursor.pos() 兜底：鼠标不动时它读到的是
+        上一次的位置，会把事件刚设好的正确状态改回去（实测拖到加号上
+        0.2 秒后底色被定时器清掉）。
+        """
+        if event.type() == QEvent.MouseMove:
+            try:
+                gp = event.globalPosition().toPoint()
+            except AttributeError:
+                return super().eventFilter(obj, event)
+            for btn in (self.menu_btn, self.new_btn):
+                if btn is not None and btn.isVisible():
+                    self._refresh_hover(btn, gp)
+        return super().eventFilter(obj, event)
 
     def _on_double_click(self, index):
         if index < 0:
@@ -462,6 +520,9 @@ class TitleBar(QWidget):
             if h is not None:
                 h.startSystemMove()
                 event.accept()
+                # 拖动窗口期间鼠标被系统抓住，松手后同样收不到 Leave。
+                # 这里不需要额外处理：拖动结束后鼠标一动就会有
+                # MouseMove 事件，全局过滤器会把状态校正回来。
                 return
         super().mousePressEvent(event)
 

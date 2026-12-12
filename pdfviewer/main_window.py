@@ -54,12 +54,13 @@ QMainWindow, QWidget { background: #f4f5f7; color: #2b2d31; }
     border-radius: 5px;
 }
 #TitleBar QToolButton:hover { background: #e8eaee; }
+/* 标题栏按钮的 hover 底色统一由动态属性 hoverOn 驱动（见
+   TitleBar._refresh_hover）。Qt 在弹出菜单、拖动标签等场景下会吞掉
+   Enter/Leave 事件，导致 :hover 选择器的状态与真实鼠标位置不符，
+   所以这里不用 :hover，改用属性选择器，状态由代码按鼠标位置校正。 */
+#TitleBar QToolButton[hoverOn="1"] { background: #e8eaee; }
 QToolButton#MenuBtn { border-radius: 6px; }
 QToolButton#NewTabBtn { font-size: 18px; border-radius: 6px; }
-/* 必须单独写：QToolButton#NewTabBtn 是 ID 选择器，优先级高于
-   #TitleBar QToolButton，若不在这里补 :hover，加号的悬停底色会被
-   上面那条规则压掉，表现为"鼠标滑过去没有选中框"。 */
-QToolButton#NewTabBtn:hover { background: #e8eaee; }
 QToolButton#WinBtn { border-radius: 0; }
 QToolButton#WinBtn:hover { background: #e8eaee; }
 QToolButton#CloseBtn { border-radius: 0; }
