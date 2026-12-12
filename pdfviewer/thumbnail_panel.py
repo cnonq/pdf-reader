@@ -1,12 +1,23 @@
-from PySide6.QtCore import Qt, QSize, QTimer, QPropertyAnimation, QEasingCurve
+from PySide6.QtCore import Qt, QSize, QTimer, QPropertyAnimation, QEasingCurve, \
+    QPoint, Signal
 from PySide6.QtGui import QIcon, QPixmap, QColor
-from PySide6.QtWidgets import (QListWidget, QListWidgetItem,
+from PySide6.QtWidgets import (QListWidget, QListWidgetItem, QMenu,
                                QAbstractItemView, QGraphicsOpacityEffect)
 
 
 class ThumbnailPanel(QListWidget):
+    """左侧缩略图面板。
+
+    支持 Ctrl / Shift 多选（为「导出所选页」提供选区），
+    并在缩略图上提供右键菜单：导出所选页为 PDF、导出当前页为图片等。
+    """
+
     THUMB_W = 108
     THUMB_H = 148
+
+    # 右键菜单动作请求。pages 为 1-based 页号列表。
+    export_pdf_requested = Signal(list)
+    export_image_requested = Signal(list)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -17,13 +28,78 @@ class ThumbnailPanel(QListWidget):
         self.setIconSize(QSize(self.THUMB_W, self.THUMB_H))
         self.setUniformItemSizes(True)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.setSelectionMode(QAbstractItemView.SingleSelection)
+        # 多选：Ctrl 逐个加选，Shift 区间连选。
+        # 设为 ExtendedSelection 后，单击空白处会清空选区，
+        # 而翻页高亮仍走 setCurrentRow()，两者互不干扰。
+        self.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.setResizeMode(QListWidget.Adjust)
+        self.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._on_context_menu)
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(90)
         self._timer.timeout.connect(self._render_visible)
         self.verticalScrollBar().valueChanged.connect(self._schedule)
+
+    # ---------- 选区 ----------
+    def selected_pages(self):
+        """返回当前选中的 1-based 页号列表（升序、去重）。"""
+        pages = []
+        for item in self.selectedItems():
+            idx = item.data(Qt.UserRole)
+            if idx is not None:
+                pages.append(int(idx) + 1)
+        return sorted(set(pages))
+
+    def clear_selection(self):
+        """清空多选选区（不影响 currentRow 之外的高亮逻辑）。"""
+        self.clearSelection()
+
+    def _page_at(self, pos):
+        """返回 pos 处缩略图对应的 1-based 页号，没有则为 None。"""
+        item = self.itemAt(pos)
+        if item is None:
+            return None
+        idx = item.data(Qt.UserRole)
+        return None if idx is None else int(idx) + 1
+
+    # ---------- 右键菜单 ----------
+    def _on_context_menu(self, pos):
+        if self.doc is None or self.count() == 0:
+            return
+        clicked = self._page_at(pos)
+        if clicked is None:
+            return
+        selected = self.selected_pages()
+        # 在未选中的缩略图上右键：把选区改成这一页，符合直觉
+        if clicked not in selected:
+            self.clearSelection()
+            item = self.itemAt(pos)
+            if item is not None:
+                item.setSelected(True)
+            selected = [clicked]
+
+        menu = QMenu(self)
+        if len(selected) > 1:
+            a_pdf = menu.addAction("导出所选 %d 页为 PDF…" % len(selected))
+            a_img = menu.addAction("导出所选 %d 页为图片…" % len(selected))
+        else:
+            a_pdf = menu.addAction("导出第 %d 页为 PDF…" % selected[0])
+            a_img = menu.addAction("导出第 %d 页为图片…" % selected[0])
+        menu.addSeparator()
+        a_copy = menu.addAction("复制页码")
+
+        chosen = menu.exec(self.viewport().mapToGlobal(pos))
+        if chosen is None:
+            return
+        if chosen == a_pdf:
+            self.export_pdf_requested.emit(selected)
+        elif chosen == a_img:
+            self.export_image_requested.emit(selected)
+        elif chosen == a_copy:
+            from PySide6.QtWidgets import QApplication
+            QApplication.clipboard().setText(
+                ",".join(str(p) for p in selected))
 
     def load(self, doc):
         # 同一文档重复加载时直接复用，不要清空列表。

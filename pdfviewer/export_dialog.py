@@ -28,11 +28,14 @@ FORMATS = [
 class ExportDialog(QDialog):
     """导出为图片：选择格式、分辨率与页码范围。"""
 
-    def __init__(self, doc, current_page, parent=None):
+    def __init__(self, doc, current_page, parent=None, preselected=None):
         super().__init__(parent)
         self.doc = doc
         self.total = doc.page_count()
         self.current_page = current_page + 1 if current_page >= 0 else 1
+        # 缩略图多选传来的页号（1-based）；非空时预先填进「自定义」范围
+        self.preselected = sorted(set(int(p) for p in (preselected or [])
+                                      if 1 <= int(p) <= self.total))
 
         self.setWindowTitle("导出为图片")
         self.setMinimumWidth(460)
@@ -99,6 +102,13 @@ class ExportDialog(QDialog):
 
         self.group.idToggled.connect(self._on_range_mode)
         lay.addWidget(grp)
+
+        # 来自缩略图多选：直接勾「自定义」并填好页码，用户可再改
+        if self.preselected:
+            self.rb_custom.setChecked(True)
+            self.edit_range.setText(
+                ",".join(str(p) for p in self.preselected))
+            self.edit_range.setEnabled(True)
 
         # 输出目录
         out_row = QHBoxLayout()

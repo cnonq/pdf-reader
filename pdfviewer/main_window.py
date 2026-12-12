@@ -441,6 +441,32 @@ class MainWindow(QMainWindow):
         self.act_print = act("打印", self.do_print, shortcut="Ctrl+P",
                              tip="打印 (Ctrl+P)", icon="print")
 
+        # ---- 导出下拉按钮 ----
+        # 工具栏已有 20 个控件，再加三个独立按钮必然溢出。
+        # 这里只占一个位置：左键点主按钮 = 最常用的「导出当前页为 PDF」，
+        # 点右侧小箭头展开另外两项。
+        self.export_btn = QToolButton()
+        self.export_btn.setIcon(_glyph("export", 15))
+        self.export_btn.setToolTip(
+            "导出当前页为 PDF（点右侧箭头可选择导出多页 / 导出为图片）")
+        self.export_btn.setAutoRaise(True)
+        self.export_btn.setPopupMode(QToolButton.MenuButtonPopup)
+        emenu = QMenu(self.export_btn)
+        emenu.addAction(_glyph("export", 15),
+                        "导出当前页为 PDF…",
+                        lambda: self.export_pdf_current())
+        emenu.addAction(_glyph("export", 15),
+                        "导出所选页为 PDF…（输入页码范围）",
+                        lambda: self.export_pdf_dialog())
+        emenu.addSeparator()
+        emenu.addAction(_glyph("image", 15),
+                        "导出为图片…",
+                        lambda: self.export_images())
+        self.export_btn.setMenu(emenu)
+        self.export_btn.clicked.connect(self.export_pdf_current)
+        tb.addWidget(self.export_btn)
+        self.act_export = self.export_btn  # 统一参与启停管理
+
         # ---- 侧栏 ----
         self.sidebar = QWidget()
         self.sidebar.setObjectName("Sidebar")
@@ -452,6 +478,8 @@ class MainWindow(QMainWindow):
         side_lay.addWidget(title)
         self.thumbs = ThumbnailPanel()
         self.thumbs.itemClicked.connect(self._on_thumb_clicked)
+        self.thumbs.export_pdf_requested.connect(self.export_pdf_pages)
+        self.thumbs.export_image_requested.connect(self.export_images_pages)
         side_lay.addWidget(self.thumbs, 1)
 
         # ---- 中央：stack（首页 + 文档） ----
@@ -512,7 +540,16 @@ class MainWindow(QMainWindow):
         a = m.addAction(_glyph("image", 15), "图片转 PDF…")
         a.triggered.connect(self._goto_convert)
 
-        a = m.addAction(_glyph("export", 15), "导出为图片…")
+        # 导出：与工具栏下拉按钮保持一致的三个入口
+        export_menu = m.addMenu(_glyph("export", 15), "导出")
+        a = export_menu.addAction("导出当前页为 PDF…")
+        a.setEnabled(self.current >= 0)
+        a.triggered.connect(self.export_pdf_current)
+        a = export_menu.addAction("导出所选页为 PDF…（输入页码范围）")
+        a.setEnabled(self.current >= 0)
+        a.triggered.connect(self.export_pdf_dialog)
+        export_menu.addSeparator()
+        a = export_menu.addAction("导出为图片…")
         a.setShortcut(QKeySequence("Ctrl+Shift+E"))
         a.setEnabled(self.current >= 0)
         a.triggered.connect(self.export_images)
@@ -550,13 +587,98 @@ class MainWindow(QMainWindow):
 
         m.exec(pos)
 
-    # ================= 导出为图片 =================
-    def export_images(self):
+    # ================= 导出 =================
+    def export_images(self, preselected=None):
+        """导出为图片。preselected 为缩略图多选的 1-based 页号。"""
         e = self.entry
         if e is None:
             QMessageBox.information(self, "提示", "请先打开一个 PDF 文件。")
             return
-        dlg = ExportDialog(e.doc, e.view.current_center_page(), self)
+        dlg = ExportDialog(e.doc, e.view.current_center_page(), self,
+                           preselected=preselected)
+        dlg.exec()
+
+    def export_images_pages(self, pages):
+        """缩略图右键菜单：导出指定页为图片。"""
+        self.export_images(preselected=pages)
+
+    def _save_before_export(self, e):
+        """导出前把未保存的批注写回原文件，让导出结果包含批注。
+
+        返回 True 表示可以继续导出；用户取消保存则返回 False。
+        """
+        if not e.doc.has_unsaved():
+            return True
+        r = QMessageBox.question(
+            self, "未保存的批注",
+            "「%s」有未保存的批注。\n导出前先保存吗？（不保存则导出内容不含这些批注）"
+            % e.title,
+            QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel)
+        if r == QMessageBox.Cancel:
+            return False
+        if r == QMessageBox.Save:
+            try:
+                e.doc.save_annotations()
+            except Exception as ex:
+                QMessageBox.critical(self, "保存失败", str(ex))
+                return False
+            e.view.invalidate()
+            e.view.viewport().update()
+        return True
+
+    def export_pdf_current(self):
+        """工具栏主按钮：直接把当前页另存为 PDF。"""
+        e = self.entry
+        if e is None:
+            QMessageBox.information(self, "提示", "请先打开一个 PDF 文件。")
+            return
+        page = e.view.current_center_page() + 1
+        self.export_pdf_pages([page])
+
+    def export_pdf_pages(self, pages):
+        """导出指定页（1-based）为新的 PDF。"""
+        e = self.entry
+        if e is None:
+            QMessageBox.information(self, "提示", "请先打开一个 PDF 文件。")
+            return
+        if not pages:
+            QMessageBox.information(self, "提示", "没有选中任何页面。")
+            return
+        if not self._save_before_export(e):
+            return
+        base = os.path.splitext(os.path.basename(e.path))[0]
+        if len(pages) == 1:
+            default = "%s_第%d页.pdf" % (base, pages[0])
+        elif len(pages) == e.page_count:
+            default = "%s_全部.pdf" % base
+        else:
+            default = "%s_选%d页.pdf" % (base, len(pages))
+        out_path, _ = QFileDialog.getSaveFileName(
+            self, "保存导出的 PDF", default, "PDF 文件 (*.pdf)")
+        if not out_path:
+            return
+        if not out_path.lower().endswith(".pdf"):
+            out_path += ".pdf"
+        ok, err = e.doc.export_pages_pdf(pages, out_path)
+        if not ok:
+            QMessageBox.critical(self, "导出失败", err or "未知错误")
+            return
+        self.statusBar().showMessage(
+            "已导出 %d 页到 %s" % (len(pages), os.path.basename(out_path)),
+            4000)
+
+    def export_pdf_dialog(self):
+        """打开对话框，让用户输入页码范围后导出。"""
+        e = self.entry
+        if e is None:
+            QMessageBox.information(self, "提示", "请先打开一个 PDF 文件。")
+            return
+        if not self._save_before_export(e):
+            return
+        from export_pdf_dialog import ExportPdfDialog
+        dlg = ExportPdfDialog(
+            e.doc, e.view.current_center_page(), self,
+            preselected=self.thumbs.selected_pages())
         dlg.exec()
 
     # ================= 设置 =================
@@ -1390,7 +1512,7 @@ class MainWindow(QMainWindow):
                   self.act_ocr_region,
                   self.act_copy, self.act_clear, self.act_zoom_in,
                   self.act_zoom_out, self.act_fit, self.act_print,
-                  self.act_sidebar):
+                  self.act_sidebar, self.act_export):
             a.setEnabled(has)
         if has:
             self.act_undo.setEnabled(v.can_undo())

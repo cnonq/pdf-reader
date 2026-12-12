@@ -700,6 +700,57 @@ class PdfDocument(QObject):
         return (bool(self.annotations) or self._text_layer_dirty
                 or self._notes_dirty)
 
+    # ---------- 导出 PDF ----------
+    def export_pages_pdf(self, pages, out_path, keep_links=True):
+        """把指定页导出为新的 PDF 文件。
+
+        pages: 1-based 页号列表（可乱序、可重复出现，输出顺序与传入顺序一致）。
+        keep_links: 保留页内链接与目录（书签）结构。
+
+        走 PyMuPDF 的 select()：只保留选中页，其余丢弃，体积随页数线性下降。
+        用独立文档操作，绝不改动内存中的主文档，也不触碰原文件。
+
+        返回 (成功, 错误信息)。成功时错误信息为 None。
+        """
+        if self.doc is None:
+            return False, "文档未打开"
+        if not pages:
+            return False, "没有选中任何页"
+        total = self.page_count()
+        norm = []
+        for p in pages:
+            try:
+                p = int(p)
+            except (TypeError, ValueError):
+                continue
+            if 1 <= p <= total:
+                norm.append(p - 1)          # 转为 0-based
+        if not norm:
+            return False, "页码超出文档范围（共 %d 页）" % total
+        if os.path.abspath(out_path) == os.path.abspath(self.path or ""):
+            return False, "不能覆盖正在打开的原文件"
+        try:
+            out = fitz.open(self.path)
+        except Exception as ex:
+            return False, "无法打开源文档：%s" % ex
+        try:
+            out.select(norm)
+            out.set_metadata({
+                "title": os.path.splitext(
+                    os.path.basename(out_path))[0],
+                "producer": "PDF 阅读器",
+            })
+            out.save(out_path, garbage=3, deflate=True)
+        except Exception as ex:
+            out.close()
+            return False, "写入失败：%s" % ex
+        finally:
+            try:
+                out.close()
+            except Exception:
+                pass
+        return True, None
+
     def save_annotations(self):
         if self.doc is None:
             return False
