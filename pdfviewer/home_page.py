@@ -110,6 +110,9 @@ class HomePage(QWidget):
 
         title = QLabel("PDF 阅读器")
         title.setObjectName("HomeTitle")
+        # QLabel 默认用父控件背景色（这里是 HomePage 的 #f4f5f7），
+        # 与导航栏的 #fafbfc 不一致，必须显式指定。
+        title.setAttribute(Qt.WA_StyledBackground, True)
         nl.addWidget(title)
         nl.addSpacing(18)
 
@@ -127,7 +130,7 @@ class HomePage(QWidget):
 
         nl.addSpacing(18)
 
-        self.btn_recent = QPushButton("最近打开")
+        self.btn_recent = QPushButton("最近")
         self.btn_recent.setObjectName("HomeNavItem")
         self.btn_recent.setCursor(Qt.PointingHandCursor)
         self.btn_recent.setCheckable(True)
@@ -141,7 +144,12 @@ class HomePage(QWidget):
         self.btn_local.clicked.connect(lambda: self._select("local"))
         nl.addWidget(self.btn_local)
 
+        # 容器要显式给背景色：裸 QWidget 默认透明，会透出底下的
+        # HomePage 背景（#f4f5f7），与导航栏（#fafbfc）不一致，
+        # 表现为子按钮周围有一圈略深的颜色。
         self.local_box = QWidget()
+        self.local_box.setObjectName("HomeNavSubBox")
+        self.local_box.setAttribute(Qt.WA_StyledBackground, True)
         lb = QVBoxLayout(self.local_box)
         lb.setContentsMargins(14, 2, 0, 2)
         lb.setSpacing(2)

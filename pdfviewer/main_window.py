@@ -175,7 +175,14 @@ QMenu::icon { padding-left: 6px; }
 /* ---- 首页 ---- */
 #HomePage { background: #f4f5f7; }
 #HomeNav { background: #fafbfc; border-right: 1px solid #e3e5e9; }
-#HomeTitle { font-size: 24px; font-weight: 700; color: #2b2d31; }
+/* 标题与子项容器都要显式给背景色：QLabel / 裸 QWidget 默认用父控件
+   的背景（HomePage 的 #f4f5f7），与导航栏的 #fafbfc 不一致，
+   表现为标题和子按钮周围有一圈略深的颜色。 */
+#HomeTitle {
+    font-size: 24px; font-weight: 700; color: #2b2d31;
+    background: #fafbfc;
+}
+#HomeNavSubBox { background: #fafbfc; }
 #HomeSub { font-size: 14px; color: #8a8e95; }
 #HomeSection { font-size: 13px; font-weight: 600; color: #8a8e95; letter-spacing: 1px; }
 #HomePrimary {
