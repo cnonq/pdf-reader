@@ -2,7 +2,7 @@
 
 基于 PySide6 + PyMuPDF 的 Windows 桌面 PDF 阅读器，带批注、OCR、导出与 Word 转 PDF。
 
-当前版本：**1.3.0**　·　完整更新记录见 [更新日志](pdfviewer/CHANGELOG(更新日志).md)
+当前版本：**1.3.0**
 
 ## 功能
 
@@ -40,6 +40,15 @@ cd pdfviewer
 ```
 
 再用 Inno Setup 编译 `pdfviewer\installer.iss` 生成一键安装程序。
+
+## 参考的开源方案与组件
+
+本项目直接使用以下开源项目，特此致谢：
+
+- **MuPDF / PyMuPDF** — PDF 解析、渲染、批注与保存（AGPL-3.0 / 商业许可）
+- **Qt for Python（PySide6）** — 界面框架（LGPL-3.0）
+- **RapidOCR + ONNX Runtime** — 离线 OCR 文字识别（RapidOCR Apache-2.0，ONNX Runtime MIT；识别模型 PP-OCR）
+- **LibreOffice** — Word / RTF / ODT / WPS 转 PDF 的转换引擎（MPL-2.0）
 
 ## 说明
 
